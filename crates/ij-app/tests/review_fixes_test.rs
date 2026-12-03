@@ -630,6 +630,62 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
 }
 
 #[test]
+fn composite_zero_range_inversion_rendering_matches_java() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode, CompositeProjection};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for operation in ["Invert LUT", "Invert LUTs"] {
+        let oracle = bridge
+            .eval_macro(&format!(
+                "newImage(\"zero\",\"8-bit composite-mode\",2,1,2,1,1); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); Stack.setChannel(2); setMinAndMax(0,0); Stack.setChannel(1); setPixel(0,0,64); setPixel(1,0,96); setMinAndMax(0,0); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); print(\"PRE_RANGE=\"+call(\"tools.oracle.UiProbe.processorDisplayRange\",\"\")); Stack.setActiveChannels(\"10\"); run(\"{operation}\"); Property.set(\"CompositeProjection\",\"Sum\"); print(\"RGB=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));"
+            ))
+            .unwrap();
+        assert_eq!(
+            parse_oracle_display_range(&oracle.stdout, "PRE_RANGE="),
+            DisplayRange {
+                min: 0.0,
+                max: 0.0,
+            },
+            "{operation} Java processor range before LUT inversion",
+        );
+        let mut source = ImageDocument::new_hyperstack(
+            "zero",
+            2,
+            1,
+            vec![
+                PixelPlane::Gray8(vec![64, 96]),
+                PixelPlane::Gray8(vec![0, 0]),
+            ],
+            2,
+            1,
+            1,
+        )
+        .unwrap();
+        source.composite_display = Some(CompositeDisplay::new(
+            2,
+            source.display_range,
+            CompositeDisplayMode::Composite,
+        ));
+        source.set_position(2, 1, 1);
+        source.set_display_range(DisplayRange { min: 0.0, max: 0.0 });
+        source.set_position(1, 1, 1);
+        source.set_display_range(DisplayRange { min: 0.0, max: 0.0 });
+        match operation {
+            "Invert LUT" => source.invert_lut().unwrap(),
+            _ => source.invert_luts().unwrap(),
+        }
+        source.composite_projection = Some(CompositeProjection::Sum);
+        let expected = oracle_line(&oracle.stdout, "RGB=")
+            .strip_prefix("RGB=")
+            .unwrap();
+        assert_eq!(
+            rendered_rgb(&source),
+            parse_rgb_triplets(expected),
+            "{operation}",
+        );
+    }
+}
+
+#[test]
 fn composite_rgb_conversion_rejects_without_modifying_document() {
     use ij_core::{CompositeDisplay, CompositeDisplayMode};
     for channels in [1, 2] {

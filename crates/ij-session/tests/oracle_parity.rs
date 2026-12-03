@@ -27064,6 +27064,57 @@ fn parity_composite_apply_lut_retains_range_after_navigation_and_duplicate() {
 }
 
 #[test]
+fn parity_composite_apply_lut_rounds_fractional_bounds() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (name, mode) in [
+        ("composite", CompositeDisplayMode::Composite),
+        ("color", CompositeDisplayMode::Color),
+        ("grayscale", CompositeDisplayMode::Grayscale),
+    ] {
+        for (min, max) in [(10.8, 100.8), (-0.5, 100.5)] {
+            let oracle = bridge
+                .eval_macro(&format!(
+                    "newImage(\"apply\",\"8-bit {name}-mode\",5,1,2,1,1); values=newArray(0,11,64,101,255); for(x=0;x<5;x++)setPixel(x,0,values[x]); setMinAndMax({min},{max}); call(\"tools.oracle.UiProbe.applyBrightnessContrast\",\"\"); for(x=0;x<5;x++) print(\"P\"+x+\"=\"+getPixel(x,0));"
+                ))
+                .unwrap();
+            let mut source = ImageDocument::new_hyperstack(
+                "apply",
+                5,
+                1,
+                vec![
+                    PixelPlane::Gray8(vec![0, 11, 64, 101, 255]),
+                    PixelPlane::Gray8(vec![0; 5]),
+                ],
+                2,
+                1,
+                1,
+            )
+            .unwrap();
+            source.composite_display = Some(CompositeDisplay::new(
+                2,
+                source.display_range,
+                mode,
+            ));
+            source.set_display_range(DisplayRange { min, max });
+            let mut session = Session::new();
+            let id = session.insert_doc(source);
+            session.dispatch(Command::ApplyDisplayLut).unwrap();
+            let PixelPlane::Gray8(pixels) = session.get_image(id).unwrap().plane() else {
+                panic!("expected Gray8");
+            };
+            for (index, value) in pixels.iter().enumerate() {
+                let prefix = format!("P{index}=");
+                assert_eq!(
+                    oracle_line(&oracle.stdout, &prefix),
+                    format!("{prefix}{value}"),
+                    "{name}, {min}..{max}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn parity_composite_duplicate_inherits_source_processor_range() {
     let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
     for (mode_name, mode) in [

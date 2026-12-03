@@ -3516,7 +3516,9 @@ impl ImageDocument {
                 (
                     grayscale,
                     channel.lut.clone(),
-                    channel.display_range.min == 0.0 && channel.display_range.max == 0.0,
+                    (composite.mode != CompositeDisplayMode::Composite || self.n_channels == 1)
+                        && channel.display_range.min == 0.0
+                        && channel.display_range.max == 0.0,
                 )
             };
             self.byte_lut_unscaled = unscaled
@@ -3577,6 +3579,7 @@ impl ImageDocument {
                 let channel = &mut composite.channels[channel_index];
                 channel.lut = channel.lut.complement_hue_rotated();
                 self.byte_lut_unscaled = byte_plane
+                    && (mode != CompositeDisplayMode::Composite || self.n_channels == 1)
                     && channel.display_range.min == 0.0
                     && channel.display_range.max == 0.0;
                 if mode == CompositeDisplayMode::Grayscale {

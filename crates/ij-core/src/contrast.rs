@@ -115,7 +115,10 @@ impl ImageDocument {
             .composite_display
             .as_ref()
             .and_then(|composite| composite.channels.get((self.get_channel() - 1) as usize))
-            .map(|channel| channel.display_range)
+            .map(|channel| DisplayRange {
+                min: (channel.display_range.min + 0.5).floor(),
+                max: (channel.display_range.max + 0.5).floor(),
+            })
             .unwrap_or(self.display_range);
         let min = range.min as i32;
         let max = range.max as i32;
