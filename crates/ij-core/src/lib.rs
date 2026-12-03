@@ -171,6 +171,10 @@ pub struct CompositeChannelDisplay {
 pub struct CompositeDisplay {
     pub mode: CompositeDisplayMode,
     pub channels: Vec<CompositeChannelDisplay>,
+    /// CompositeImage.customLuts: whether channel LUTs were explicitly
+    /// replaced, independent of whether their entries differ from the defaults.
+    #[serde(default)]
+    pub custom_luts: bool,
 }
 
 impl CompositeDisplay {
@@ -214,7 +218,11 @@ impl CompositeDisplay {
         } else {
             mode
         };
-        Self { mode, channels }
+        Self {
+            mode,
+            channels,
+            custom_luts: false,
+        }
     }
 }
 
@@ -2828,6 +2836,35 @@ impl ImageDocument {
         self.clear_snapshot();
 
         let current = self.current_slice_index();
+        if self.composite_display.is_none() && matches!(self.plane(), PixelPlane::Gray8(_)) {
+            if let Some(lut) = self.display_lut.as_ref().filter(|lut| lut.is_color()) {
+                // StackConverter.java 33-44 distinguishes display pseudocolor
+                // from colors that must be converted into pixel intensities.
+                if is_pseudo_color_lut(lut) {
+                    let gray = Lut256::default();
+                    self.display_lut = Some(if lut.is_inverted() { gray.inverted() } else { gray });
+                    self.byte_lut_unscaled = true;
+                } else {
+                    let table = byte_display_rgb_table(
+                        lut,
+                        f64::from(java_round_to_i32(self.display_range.min)),
+                        f64::from(java_round_to_i32(self.display_range.max)),
+                    );
+                    for plane in &mut self.slices {
+                        if let PixelPlane::Gray8(pixels) = plane {
+                            for pixel in pixels {
+                                *pixel = rgb_to_byte(table[usize::from(*pixel)]);
+                            }
+                        }
+                    }
+                    self.display_lut = None;
+                    self.display_range = DisplayRange { min: 0.0, max: 255.0 };
+                    self.byte_lut_unscaled = false;
+                }
+                self.byte_lut_range = None;
+                return;
+            }
+        }
         let color256 = matches!(self.slices[current], PixelPlane::Color256 { .. });
         if color256 && self.composite_display.is_none() {
             self.byte_lut_unscaled = false;
@@ -2944,6 +2981,7 @@ impl ImageDocument {
             for channel in &mut composite.channels {
                 channel.display_range = converted_range;
             }
+            composite.custom_luts = true;
             self.display_range = composite
                 .channels
                 .get(channel_index)
@@ -3160,6 +3198,11 @@ impl ImageDocument {
             self.display_range = gray16_display_range(pixels);
             if composite_ranges.is_some() {
                 self.sync_composite_display_range(true);
+            }
+        }
+        if composite_ranges.is_some() {
+            if let Some(composite) = &mut self.composite_display {
+                composite.custom_luts = true;
             }
         }
         Ok(())
@@ -3539,8 +3582,8 @@ impl ImageDocument {
 
     /// Inverts the current display LUT without changing pixels, matching
     /// `LutLoader.invertLut` (LutLoader.java 162-182). Grayscale documents
-    /// store the processor LUT at document level because ImageJ shares one
-    /// color model across a stack; indexed-color planes already carry theirs.
+    /// Grayscale stacks share a document-level processor LUT; ordinary indexed
+    /// planes carry their own palette.
     pub fn invert_lut(&mut self) -> Result<(), CoreError> {
         let index = self.current_slice_index();
         match &self.slices[index] {
@@ -3554,7 +3597,9 @@ impl ImageDocument {
             let channel_index = (self.get_channel() - 1) as usize;
             let (grayscale, lut, unscaled) = {
                 let composite = self.composite_display.as_mut().unwrap();
-                let grayscale = composite.mode == CompositeDisplayMode::Grayscale;
+                let mode = composite.mode;
+                let grayscale = mode == CompositeDisplayMode::Grayscale;
+                composite.custom_luts = true;
                 let Some(channel) = composite.channels.get_mut(channel_index) else {
                     return Err(CoreError::InvalidOperation(
                         "composite channel LUT state does not match image dimensions",
@@ -3564,7 +3609,7 @@ impl ImageDocument {
                 (
                     grayscale,
                     channel.lut.clone(),
-                    (composite.mode != CompositeDisplayMode::Composite || self.n_channels == 1)
+                    (mode != CompositeDisplayMode::Composite || self.n_channels == 1)
                         && channel.display_range.min == 0.0
                         && channel.display_range.max == 0.0,
                 )
@@ -3624,17 +3669,21 @@ impl ImageDocument {
                     self.get_slice() as i32,
                     self.get_frame() as i32,
                 );
-                let composite = self.composite_display.as_mut().unwrap();
-                let channel = &mut composite.channels[channel_index];
-                channel.lut = channel.lut.complement_hue_rotated();
+                let (lut, display_range) = {
+                    let composite = self.composite_display.as_mut().unwrap();
+                    let channel = &mut composite.channels[channel_index];
+                    channel.lut = channel.lut.complement_hue_rotated();
+                    (channel.lut.clone(), channel.display_range)
+                };
                 self.byte_lut_unscaled = byte_plane
                     && (mode != CompositeDisplayMode::Composite || self.n_channels == 1)
-                    && channel.display_range.min == 0.0
-                    && channel.display_range.max == 0.0;
+                    && display_range.min == 0.0
+                    && display_range.max == 0.0;
                 if mode == CompositeDisplayMode::Grayscale {
-                    self.display_lut = Some(channel.lut.clone());
+                    self.display_lut = Some(lut);
                 }
             }
+            self.composite_display.as_mut().unwrap().custom_luts = true;
         } else {
             for _ in 0..self.n_channels.max(1) {
                 match &self.slices[index] {
@@ -3696,7 +3745,7 @@ impl ImageDocument {
     /// The display LUT for the current plane. Composite Color and Composite
     /// modes use channel LUTs; Grayscale mode uses the shared processor LUT.
     /// RGB planes do not use LUTs, and grayscale planes fall back to ImageJ's
-    /// default grayscale LUT until a command materializes an inversion.
+    /// default until a command materializes an inversion.
     pub fn current_display_lut(&self) -> Option<&Lut256> {
         if matches!(self.plane(), PixelPlane::ColorRgb(_)) {
             return None;
@@ -3716,7 +3765,7 @@ impl ImageDocument {
                 {
                     self.display_lut.as_ref().or(Some(lut.as_ref()))
                 } else {
-                    Some(lut)
+                    Some(lut.as_ref())
                 }
             }
             PixelPlane::ColorRgb(_) => None,

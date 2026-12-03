@@ -26785,6 +26785,14 @@ fn parity_composite_type_conversion_uses_channel_ranges() {
                 })
                 .unwrap();
             let converted = session.get_image_mut(id).unwrap();
+            assert!(
+                converted
+                    .composite_display
+                    .as_ref()
+                    .unwrap()
+                    .custom_luts,
+                "{source_depth}->{target_depth}, selected channel {selected_channel}"
+            );
             for z in [1, 2] {
                 for channel in [1, 2] {
                     converted.set_position(channel, z, 1);
@@ -26931,6 +26939,11 @@ fn parity_single_channel_composite_short_conversion_survives_z_navigation() {
     let id = session.insert_doc(source);
     session.dispatch(Command::ConvertTo16Bit).unwrap();
     let converted = session.get_image_mut(id).unwrap();
+    assert!(!converted
+        .composite_display
+        .as_ref()
+        .unwrap()
+        .custom_luts);
     for z in [2, 1] {
         converted.set_position(1, z, 1);
         let range = converted.display_range;
@@ -27263,6 +27276,333 @@ fn duplicate_color_mode_current_channel_becomes_single_channel_image() {
     assert_eq!(duplicated.slices, vec![source.slices[3].clone()]);
     assert_eq!(duplicated.composite_display, None);
     assert_eq!(duplicated.display_lut, Some(channel_lut));
+}
+
+#[test]
+fn parity_plain_multichannel_tiff_retains_shared_lut_across_two_saves() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    for (name, plane) in [
+        ("8", PixelPlane::Gray8(vec![0,128,255])),
+        ("16", PixelPlane::Gray16(vec![0,128,255])),
+        ("32", PixelPlane::Gray32(vec![0.0,128.0,255.0])),
+    ] {
+        let mut doc = ImageDocument::new_hyperstack("plain", 3, 1, vec![plane;4], 2, 2, 1).unwrap();
+        doc.set_display_range(DisplayRange { min: 0.0, max: 255.0 });
+        doc.invert_lut().unwrap();
+        let expected_lut = doc.current_display_lut().unwrap().clone();
+        for round in [1,2] {
+            let path = directory.path().join(format!("plain-{name}-{round}.tif"));
+            save_tiff(&path, &doc).unwrap();
+            doc = load_tiff(&path).unwrap();
+            assert_eq!(doc.get_dimensions(), [3,1,2,2,1]);
+            assert!(doc.composite_display.is_none());
+            assert_eq!(doc.current_display_lut(), Some(&expected_lut));
+            let oracle = bridge.eval_macro(&format!(
+                "open(\"{}\"); getDimensions(w,h,c,z,t); getLut(r,g,b); print(\"PLAIN=\"+is(\"composite\")+\",\"+c+\",\"+z+\",\"+t+\",\"+r[0]+\",\"+g[0]+\",\"+b[0]+\",\"+r[255]+\",\"+g[255]+\",\"+b[255]); if(bitDepth==8){{run(\"8-bit\"); for(s=1;s<=nSlices;s++){{setSlice(s); print(\"PIXELS\"+s+\"=\"+getPixel(0,0)+\",\"+getPixel(1,0)+\",\"+getPixel(2,0));}}}}",
+                path.display()
+            )).unwrap();
+            assert_eq!(oracle_line(&oracle.stdout, "PLAIN="), "PLAIN=0,2,2,1,255,255,255,0,0,0");
+            if name == "8" {
+                let mut session = Session::new();
+                session.insert_doc(doc.clone());
+                session.dispatch(Command::ConvertTo8Bit).unwrap();
+                for (index, plane) in session.active_doc().unwrap().slices.iter().enumerate() {
+                    let PixelPlane::Gray8(pixels) = plane else {
+                        panic!("8-bit conversion must produce Gray8 planes");
+                    };
+                    let prefix = format!("PIXELS{}=", index + 1);
+                    let expected: Vec<u8> = oracle_line(&oracle.stdout, &prefix)
+                        .strip_prefix(&prefix)
+                        .unwrap()
+                        .split(',')
+                        .map(|value| value.parse().unwrap())
+                        .collect();
+                    assert_eq!(pixels, &expected, "round {round}, plane {index}");
+                }
+                assert!(doc.slices.iter().all(|plane| matches!(plane, PixelPlane::Gray8(_))));
+            }
+        }
+    }
+}
+
+#[test]
+fn parity_plain_tiff_color_lut_to_8bit_matches_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let red = Lut256 {
+        r: (0..=255).collect(),
+        g: vec![0; 256],
+        b: vec![0; 256],
+    };
+    let alternating = Lut256 {
+        r: (0..256).map(|index| if index % 2 == 0 { 0 } else { 255 }).collect(),
+        g: vec![0; 256],
+        b: vec![0; 256],
+    };
+    let full_range = DisplayRange { min: 0.0, max: 255.0 };
+    for (name, lut, range) in [
+        ("red", red.clone(), full_range),
+        ("inverted-red", red.inverted(), full_range),
+        ("alternating", alternating.clone(), full_range),
+        ("collapsed-range", alternating, DisplayRange { min: 100.1, max: 100.4 }),
+    ] {
+        let mut source = ImageDocument::new_hyperstack(
+            name,
+            6,
+            1,
+            vec![PixelPlane::Gray8(vec![0, 1, 101, 102, 128, 255]); 2],
+            2,
+            1,
+            1,
+        )
+        .unwrap();
+        source.display_lut = Some(lut);
+        source.set_display_range(range);
+        let path = directory.path().join(format!("{name}.tif"));
+        save_tiff(&path, &source).unwrap();
+        let oracle = bridge.eval_macro(&format!(
+            "open(\"{}\"); getMinAndMax(mn,mx); print(\"RANGE=\"+mn+\",\"+mx); run(\"8-bit\"); getLut(r,g,b); for(i=0;i<256;i++)print(\"LUT\"+i+\"=\"+r[i]+\",\"+g[i]+\",\"+b[i]); for(s=1;s<=nSlices;s++){{setSlice(s); for(x=0;x<6;x++)print(\"P\"+s+\"_\"+x+\"=\"+getPixel(x,0));}}",
+            path.display()
+        )).unwrap();
+        let mut session = Session::new();
+        session.dispatch(Command::OpenTiff { path }).unwrap();
+        assert!(session.active_doc().unwrap().composite_display.is_none());
+        let opened_range = session.active_doc().unwrap().display_range;
+        assert_eq!(
+            oracle_line(&oracle.stdout, "RANGE="),
+            format!("RANGE={},{}", opened_range.min, opened_range.max),
+            "{name}"
+        );
+        session.dispatch(Command::ConvertTo8Bit).unwrap();
+        let converted = session.active_doc().unwrap();
+        let grayscale = Lut256::default();
+        let actual_lut = converted.current_display_lut().unwrap_or(&grayscale);
+        for index in 0..256 {
+            let prefix = format!("LUT{index}=");
+            assert_eq!(
+                oracle_line(&oracle.stdout, &prefix),
+                format!(
+                    "{prefix}{},{},{}",
+                    actual_lut.r[index], actual_lut.g[index], actual_lut.b[index]
+                ),
+                "{name}"
+            );
+        }
+        for (slice, plane) in converted.slices.iter().enumerate() {
+            let PixelPlane::Gray8(pixels) = plane else {
+                panic!("expected Gray8 after conversion");
+            };
+            for (x, pixel) in pixels.iter().enumerate() {
+                let prefix = format!("P{}_{x}=", slice + 1);
+                assert_eq!(
+                    oracle_line(&oracle.stdout, &prefix),
+                    format!("{prefix}{pixel}"),
+                    "{name}"
+                );
+            }
+        }
+    }
+}
+
+fn composite_tiff_probe(path: &std::path::Path, label: &str) -> String {
+    format!(
+        "open(\"{}\"); getDimensions(w,h,c,z,t); print(\"{label}OPEN comp=\"+is(\"composite\")+\" dim=\"+c+\",\"+z+\",\"+t+\" modeprop=\"+Property.get(\"CompositeProjection\")); for(ch=1;ch<=c;ch++){{Stack.setChannel(ch); getLut(r,g,b); getMinAndMax(mn,mx); print(\"{label}C\"+ch+\" lut=\"+r[0]+\",\"+g[0]+\",\"+b[0]+\";\"+r[255]+\",\"+g[255]+\",\"+b[255]+\" inv=\"+is(\"Inverting LUT\")+\" range=\"+mn+\",\"+mx);}}",
+        path.display()
+    )
+}
+
+fn composite_tiff_source(mode: CompositeDisplayMode) -> ImageDocument {
+    let mut doc = ImageDocument::new_hyperstack(
+        "composite-roundtrip.tif",
+        2,
+        2,
+        vec![
+            PixelPlane::Gray8(vec![0, 0, 0, 0]),
+            PixelPlane::Gray8(vec![0, 0, 0, 0]),
+        ],
+        2,
+        1,
+        1,
+    )
+    .unwrap();
+    let mut composite = CompositeDisplay::new(2, doc.display_range, mode);
+    composite.channels[0].display_range = DisplayRange { min: 10.0, max: 200.0 };
+    composite.channels[1].display_range = DisplayRange { min: 20.0, max: 220.0 };
+    doc.display_range = composite.channels[0].display_range;
+    doc.composite_display = Some(composite);
+    doc
+}
+
+fn assert_composite_roundtrip_state(doc: &ImageDocument, projection: Option<CompositeProjection>) {
+    assert_eq!(doc.get_dimensions().to_vec(), vec![2, 2, 2, 1, 1]);
+    assert_eq!(doc.composite_projection, projection);
+    let composite = doc.composite_display.as_ref().unwrap();
+    assert_eq!(composite.mode, CompositeDisplayMode::Composite);
+    assert_eq!(composite.channels.len(), 2);
+    assert_eq!(composite.channels[0].display_range, DisplayRange { min: 10.0, max: 200.0 });
+    assert_eq!(composite.channels[1].display_range, DisplayRange { min: 20.0, max: 220.0 });
+}
+
+#[test]
+fn parity_composite_inverted_channel_luts_tiff_roundtrip_matches_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let java_path = directory.path().join("java-composite.tif");
+    let create_and_probe = format!(
+        "newImage(\"comp\",\"8-bit composite-mode\",2,2,2,1,1); Stack.setChannel(1); setMinAndMax(10,200); Stack.setChannel(2); setMinAndMax(20,220); run(\"Invert LUTs\"); saveAs(\"Tiff\",\"{}\"); close();\n{}",
+        java_path.display(),
+        composite_tiff_probe(&java_path, "JAVA_")
+    );
+    let oracle = bridge.eval_macro(&create_and_probe).unwrap();
+    assert_eq!(oracle_line(&oracle.stdout, "JAVA_OPEN"), "JAVA_OPEN comp=1 dim=2,1,1 modeprop=Invert");
+    assert_eq!(oracle_line(&oracle.stdout, "JAVA_C1"), "JAVA_C1 lut=255,255,255;255,0,0 inv=1 range=10,200");
+    assert_eq!(oracle_line(&oracle.stdout, "JAVA_C2"), "JAVA_C2 lut=255,255,255;0,255,0 inv=1 range=20,220");
+
+    let source = composite_tiff_source(CompositeDisplayMode::Composite);
+    let mut session = Session::new();
+    let id = session.insert_doc(source);
+    session.dispatch(Command::InvertLuts).unwrap();
+    let rust_doc = session.get_image(id).unwrap().clone();
+    let rust_path = directory.path().join("rust-composite.tif");
+    save_tiff(&rust_path, &rust_doc).unwrap();
+
+    let java_reopen = bridge.eval_macro(&composite_tiff_probe(&rust_path, "RUSTJAVA_")).unwrap();
+    assert_eq!(oracle_line(&java_reopen.stdout, "RUSTJAVA_OPEN"), "RUSTJAVA_OPEN comp=1 dim=2,1,1 modeprop=Invert");
+    assert_eq!(oracle_line(&java_reopen.stdout, "RUSTJAVA_C1"), "RUSTJAVA_C1 lut=255,255,255;255,0,0 inv=1 range=10,200");
+    assert_eq!(oracle_line(&java_reopen.stdout, "RUSTJAVA_C2"), "RUSTJAVA_C2 lut=255,255,255;0,255,0 inv=1 range=20,220");
+
+    let reopened = load_tiff(&rust_path).unwrap();
+    assert_composite_roundtrip_state(&reopened, Some(CompositeProjection::Invert));
+    let composite = reopened.composite_display.as_ref().unwrap();
+    assert_eq!(composite.channels[0].lut.r[0], 255);
+    assert_eq!(composite.channels[0].lut.g[0], 255);
+    assert_eq!(composite.channels[0].lut.r[255], 255);
+    assert_eq!(composite.channels[0].lut.g[255], 0);
+    assert!(composite.channels[0].lut.is_inverted());
+    assert_eq!(composite.channels[1].lut.r[0], 255);
+    assert_eq!(composite.channels[1].lut.g[0], 255);
+    assert_eq!(composite.channels[1].lut.r[255], 0);
+    assert_eq!(composite.channels[1].lut.g[255], 255);
+    assert!(composite.channels[1].lut.is_inverted());
+}
+
+#[test]
+fn parity_composite_default_luts_and_ranges_tiff_roundtrip_matches_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let java_path = directory.path().join("java-default-composite.tif");
+    let create_and_probe = format!(
+        "newImage(\"comp\",\"8-bit composite-mode\",2,2,2,1,1); Stack.setChannel(1); setMinAndMax(10,200); Stack.setChannel(2); setMinAndMax(20,220); saveAs(\"Tiff\",\"{}\"); close();\n{}",
+        java_path.display(),
+        composite_tiff_probe(&java_path, "JAVA_")
+    );
+    let oracle = bridge.eval_macro(&create_and_probe).unwrap();
+    assert_eq!(oracle_line(&oracle.stdout, "JAVA_OPEN"), "JAVA_OPEN comp=1 dim=2,1,1 modeprop=");
+    assert_eq!(oracle_line(&oracle.stdout, "JAVA_C1"), "JAVA_C1 lut=0,0,0;255,0,0 inv=0 range=10,200");
+    assert_eq!(oracle_line(&oracle.stdout, "JAVA_C2"), "JAVA_C2 lut=0,0,0;0,255,0 inv=0 range=20,220");
+    let java_bytes = std::fs::read(&java_path).unwrap();
+    assert!(!java_bytes.windows(4).any(|window| window == b"luts"));
+
+    let rust_doc = composite_tiff_source(CompositeDisplayMode::Composite);
+    let rust_path = directory.path().join("rust-default-composite.tif");
+    save_tiff(&rust_path, &rust_doc).unwrap();
+    let rust_bytes = std::fs::read(&rust_path).unwrap();
+    assert!(!rust_bytes.windows(4).any(|window| window == b"luts"));
+
+    let java_reopen = bridge.eval_macro(&composite_tiff_probe(&rust_path, "RUSTJAVA_")).unwrap();
+    assert_eq!(oracle_line(&java_reopen.stdout, "RUSTJAVA_OPEN"), "RUSTJAVA_OPEN comp=1 dim=2,1,1 modeprop=");
+    assert_eq!(oracle_line(&java_reopen.stdout, "RUSTJAVA_C1"), "RUSTJAVA_C1 lut=0,0,0;255,0,0 inv=0 range=10,200");
+    assert_eq!(oracle_line(&java_reopen.stdout, "RUSTJAVA_C2"), "RUSTJAVA_C2 lut=0,0,0;0,255,0 inv=0 range=20,220");
+
+    let reopened = load_tiff(&rust_path).unwrap();
+    assert_composite_roundtrip_state(&reopened, None);
+    let composite = reopened.composite_display.as_ref().unwrap();
+    assert_eq!(composite.channels[0].lut.r[0], 0);
+    assert_eq!(composite.channels[0].lut.r[255], 255);
+    assert_eq!(composite.channels[0].lut.g[255], 0);
+    assert_eq!(composite.channels[1].lut.r[255], 0);
+    assert_eq!(composite.channels[1].lut.g[255], 255);
+    assert!(!composite.channels[0].lut.is_inverted());
+    assert!(!composite.channels[1].lut.is_inverted());
+
+    let mut session = Session::new();
+    session.dispatch(Command::OpenTiff { path: java_path.clone() }).unwrap();
+    session.dispatch(Command::InvertLuts).unwrap();
+    let inverted = session.active_doc().unwrap().composite_display.as_ref().unwrap();
+    let oracle = bridge.eval_macro(&format!(
+        "open(\"{}\"); run(\"Invert LUTs\"); for(ch=1;ch<=2;ch++){{Stack.setChannel(ch); getLut(r,g,b); print(\"INVERT_C\"+ch+\"=\"+r[0]+\",\"+g[0]+\",\"+b[0]+\";\"+r[255]+\",\"+g[255]+\",\"+b[255]);}}",
+        java_path.display()
+    )).unwrap();
+    for (index, channel) in inverted.channels.iter().enumerate() {
+        let label = format!("INVERT_C{}=", index + 1);
+        assert_eq!(
+            oracle_line(&oracle.stdout, &label),
+            format!("{label}{},{},{};{},{},{}", channel.lut.r[0], channel.lut.g[0], channel.lut.b[0], channel.lut.r[255], channel.lut.g[255], channel.lut.b[255])
+        );
+    }
+}
+
+#[test]
+fn parity_composite_zero_range_tiff_roundtrip_matches_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    for (depth, plane) in [
+        ("8-bit", PixelPlane::Gray8(vec![0, 50, 128, 255])),
+        ("16-bit", PixelPlane::Gray16(vec![0, 50, 128, 255])),
+        ("32-bit", PixelPlane::Gray32(vec![0.0, 50.0, 128.0, 255.0])),
+    ] {
+        for (name, mode) in [("color", CompositeDisplayMode::Color), ("composite", CompositeDisplayMode::Composite), ("grayscale", CompositeDisplayMode::Grayscale)] {
+          for zero_channel in [1,2] {
+            let other_channel = 3-zero_channel;
+            let java_path = directory.path().join(format!("java-{depth}-{name}.tif"));
+            bridge.eval_macro(&format!(
+                "newImage(\"comp\",\"{depth} {name}-mode\",2,2,2,1,1); for(ch=1;ch<=2;ch++){{Stack.setChannel(ch); setPixel(0,0,0); setPixel(1,0,50); setPixel(0,1,128); setPixel(1,1,255);}} Stack.setChannel({other_channel}); setMinAndMax(10,200); Stack.setChannel({zero_channel}); setMinAndMax(0,0); saveAs(\"Tiff\",\"{}\"); close();",
+                java_path.display()
+            )).unwrap();
+            let mut source = ImageDocument::new_hyperstack("zero-range", 2, 2, vec![plane.clone(); 2], 2, 1, 1).unwrap();
+            source.composite_display = Some(CompositeDisplay::new(2, source.display_range, mode));
+            source.set_position(other_channel, 1, 1);
+            source.set_display_range(DisplayRange { min: 10.0, max: 200.0 });
+            source.set_position(zero_channel, 1, 1);
+            source.set_display_range(DisplayRange { min: 0.0, max: 0.0 });
+
+            for selected_channel in [1, 2] {
+                source.set_position(selected_channel, 1, 1);
+                let rust_path = directory.path().join(format!("rust-{depth}-{name}-{selected_channel}.tif"));
+                save_tiff(&rust_path, &source).unwrap();
+                let oracle = bridge.eval_macro(&format!("{}\n{}", composite_tiff_probe(&java_path, "JAVA_"), composite_tiff_probe(&rust_path, "RUST_"))).unwrap();
+                for suffix in ["OPEN", "C1", "C2"] {
+                    assert_eq!(
+                        oracle_line(&oracle.stdout, &format!("JAVA_{suffix}")).strip_prefix("JAVA_"),
+                        oracle_line(&oracle.stdout, &format!("RUST_{suffix}")).strip_prefix("RUST_")
+                    );
+                }
+                for path in [&java_path, &rust_path] {
+                    let mut loaded = load_tiff(path).unwrap();
+                    let actual = loaded.composite_display.as_ref().unwrap();
+                    let expected = source.composite_display.as_ref().unwrap();
+                    assert_eq!(actual.mode,expected.mode);
+                    assert_eq!(actual.custom_luts,expected.custom_luts);
+                    assert_eq!(actual.channels.len(),expected.channels.len());
+                    for (actual,expected) in actual.channels.iter().zip(&expected.channels) {
+                        assert_eq!(actual.lut,expected.lut);
+                        assert_eq!(actual.display_range,expected.display_range);
+                    }
+                    let processor_probe = bridge.eval_macro(&format!(
+                        "open(\"{}\"); for(i=0;i<3;i++){{ch=1; if(i==1)ch=2; Stack.setChannel(ch); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); print(\"P\"+i+\"=\"+call(\"tools.oracle.UiProbe.processorDisplayRange\",\"\"));}}",path.display()
+                    )).unwrap();
+                    for (index,channel) in [1,2,1].into_iter().enumerate() {
+                        if index>0 {loaded.set_position(channel,1,1);}
+                        let prefix = format!("P{index}=");
+                        let range: Vec<f64> = oracle_line(&processor_probe.stdout,&prefix).trim_start_matches(&prefix).split(',').map(|value|value.parse().unwrap()).collect();
+                        assert_eq!(vec![loaded.display_range.min,loaded.display_range.max],range,"{} channel={channel}, zero_channel={zero_channel}",path.display());
+                    }
+                }
+            }
+          }
+        }
+    }
 }
 
 #[test]

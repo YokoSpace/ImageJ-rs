@@ -178,13 +178,9 @@ public final class UiProbe {
         return processor.getMin() + "," + processor.getMax();
     }
 
-    public static String refreshImage(String unused) {
-        currentImage().updateImage();
-        return "";
-    }
-
     public static String imageRenderedRgb(String unused) {
         ImagePlus image = currentImage();
+        // ImageCanvas.paint updates the image before drawing. Batch images have no window.
         image.updateImage();
         ImageProcessor rendered = new ij.process.ColorProcessor(image.getImage());
         StringBuilder result = new StringBuilder();
@@ -195,6 +191,11 @@ public final class UiProbe {
                 .append((rgb >> 8) & 255).append(',').append(rgb & 255);
         }
         return result.toString();
+    }
+
+    public static String refreshImage(String unused) {
+        currentImage().updateImage();
+        return "";
     }
 
     public static String applyBrightnessContrast(String unused) throws Exception {
