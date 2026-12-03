@@ -26820,6 +26820,135 @@ fn parity_composite_type_conversion_uses_channel_ranges() {
     }
 }
 
+#[test]
+fn parity_composite_short_conversion_retains_processor_range_for_fill() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for navigate in [false, true] {
+        let navigation = if navigate {
+            "Stack.setChannel(2); Stack.setChannel(1);"
+        } else {
+            ""
+        };
+        let oracle = bridge.eval_macro(&format!(
+            "newImage(\"fill\",\"8-bit color-mode\",2,1,2,1,1); Stack.setChannel(1); setPixel(0,0,0); setPixel(1,0,100); Stack.setChannel(2); setPixel(0,0,50); setPixel(1,0,150); setMinAndMax(50,150); Stack.setChannel(1); setMinAndMax(0,0); run(\"16-bit\"); {navigation} print(\"PROCESSOR=\"+call(\"tools.oracle.UiProbe.processorDisplayRange\",\"\")); makeRectangle(0,0,1,1); setForegroundColor(255,255,255); run(\"Fill\",\"slice\"); print(\"FILLED=\"+getPixel(0,0));"
+        ))
+        .unwrap();
+        let mut source = ImageDocument::new_hyperstack(
+            "fill",
+            2,
+            1,
+            vec![
+                PixelPlane::Gray8(vec![0, 100]),
+                PixelPlane::Gray8(vec![50, 150]),
+            ],
+            2,
+            1,
+            1,
+        )
+        .unwrap();
+        source.composite_display = Some(CompositeDisplay::new(
+            2,
+            source.display_range,
+            CompositeDisplayMode::Color,
+        ));
+        source.set_position(2, 1, 1);
+        source.set_display_range(DisplayRange {
+            min: 50.0,
+            max: 150.0,
+        });
+        source.set_position(1, 1, 1);
+        source.set_display_range(DisplayRange { min: 0.0, max: 0.0 });
+        let mut session = Session::new();
+        let id = session.insert_doc(source);
+        session.dispatch(Command::ConvertTo16Bit).unwrap();
+        let converted = session.get_image_mut(id).unwrap();
+        if navigate {
+            converted.set_position(2, 1, 1);
+            converted.set_position(1, 1, 1);
+        }
+        let expected_range: Vec<f64> = oracle_line(&oracle.stdout, "PROCESSOR=")
+            .trim_start_matches("PROCESSOR=")
+            .split(',')
+            .map(|value| value.parse().unwrap())
+            .collect();
+        assert_eq!(
+            vec![converted.display_range.min, converted.display_range.max],
+            expected_range
+        );
+        assert_eq!(
+            converted.composite_display.as_ref().unwrap().channels[0].display_range,
+            DisplayRange { min: 0.0, max: 0.0 }
+        );
+        session
+            .dispatch(Command::MakeRectRoi {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            })
+            .unwrap();
+        session
+            .dispatch(Command::SetForegroundColor {
+                color: [255, 255, 255],
+            })
+            .unwrap();
+        session.dispatch(Command::Fill).unwrap();
+        let PixelPlane::Gray16(pixels) = session.get_image(id).unwrap().plane() else {
+            panic!("expected Gray16");
+        };
+        assert_eq!(
+            oracle_line(&oracle.stdout, "FILLED="),
+            format!("FILLED={}", pixels[0]),
+            "navigate={navigate}"
+        );
+    }
+}
+
+#[test]
+fn parity_single_channel_composite_short_conversion_survives_z_navigation() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let oracle = bridge.eval_macro(
+        "newImage(\"single\",\"32-bit black\",3,1,2); for(z=1;z<=2;z++){setSlice(z); setPixel(0,0,0); setPixel(1,0,0.5); setPixel(2,0,1);} setSlice(1); call(\"tools.oracle.UiProbe.makeSingleChannelComposite\",\"color\"); setMinAndMax(0,1); run(\"16-bit\"); for(z=2;z>=1;z--){Stack.setPosition(1,z,1); getMinAndMax(mn,mx); print(\"Z\"+z+\"=\"+mn+\",\"+mx+\",\"+getPixel(1,0));}"
+    )
+    .unwrap();
+    let mut source = ImageDocument::new_hyperstack(
+        "single",
+        3,
+        1,
+        vec![PixelPlane::Gray32(vec![0.0, 0.5, 1.0]); 2],
+        1,
+        2,
+        1,
+    )
+    .unwrap();
+    source.composite_display = Some(CompositeDisplay::new(
+        1,
+        source.display_range,
+        CompositeDisplayMode::Color,
+    ));
+    source.set_display_range(DisplayRange { min: 0.0, max: 1.0 });
+    let mut session = Session::new();
+    let id = session.insert_doc(source);
+    session.dispatch(Command::ConvertTo16Bit).unwrap();
+    let converted = session.get_image_mut(id).unwrap();
+    for z in [2, 1] {
+        converted.set_position(1, z, 1);
+        let range = converted.display_range;
+        assert_eq!(
+            converted.composite_display.as_ref().unwrap().channels[0].display_range,
+            range
+        );
+        let PixelPlane::Gray16(pixels) = converted.plane() else {
+            panic!("expected Gray16");
+        };
+        let prefix = format!("Z{z}=");
+        assert_eq!(
+            oracle_line(&oracle.stdout, &prefix),
+            format!("{prefix}{},{},{}", range.min, range.max, pixels[1])
+        );
+    }
+}
+
 fn composite_test_doc(mode: CompositeDisplayMode) -> ImageDocument {
     let mut doc = ImageDocument::new_hyperstack(
         "composite-dupe.tif",

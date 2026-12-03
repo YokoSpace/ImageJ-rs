@@ -2081,7 +2081,9 @@ impl ImageDocument {
         if let Some(composite) = &self.composite_display {
             let channel = self.get_channel().min(composite.channels.len() as u32).max(1);
             if let Some(channel) = composite.channels.get((channel - 1) as usize) {
-                self.display_range = channel.display_range;
+                if channel.display_range.min != 0.0 || channel.display_range.max != 0.0 {
+                    self.display_range = channel.display_range;
+                }
             }
         }
     }
@@ -2983,39 +2985,22 @@ impl ImageDocument {
                 min: 0.0,
                 max: 65535.0,
             };
-            let channel_index = (self.get_channel() - 1) as usize;
             if let Some(composite) = &mut self.composite_display {
-                if composite_ranges.is_some() {
-                    for channel in &mut composite.channels {
-                        channel.display_range = converted_range;
-                    }
-                    self.display_range = composite
-                        .channels
-                        .get(channel_index)
-                        .map(|channel| channel.display_range)
-                        .unwrap_or(converted_range);
-                } else {
-                    self.display_range = converted_range;
+                for channel in &mut composite.channels {
+                    channel.display_range = converted_range;
                 }
-            } else {
-                self.display_range = converted_range;
             }
+            self.display_range = converted_range;
         } else {
+            // ImageStack.addSlice captures the first converted processor's range
+            // (ImageStack.java 116-119); CompositeImage then restores nonzero LUT
+            // ranges, while a 0/0 LUT leaves that processor range in place.
+            let PixelPlane::Gray16(pixels) = &self.slices[0] else {
+                unreachable!("conversion always produces Gray16")
+            };
+            self.display_range = gray16_display_range(pixels);
             if composite_ranges.is_some() {
-                let channel_index = (self.get_channel() - 1) as usize;
-                self.display_range = self
-                    .composite_display
-                    .as_ref()
-                    .and_then(|composite| composite.channels.get(channel_index))
-                    .map(|channel| channel.display_range)
-                    .unwrap_or(range);
-            } else {
-                // A GRAY8 stack leaves every new ShortProcessor with the range
-                // captured from the first added slice (ImageStack.java 116-119).
-                let PixelPlane::Gray16(pixels) = &self.slices[0] else {
-                    unreachable!("conversion always produces Gray16")
-                };
-                self.display_range = gray16_display_range(pixels);
+                self.sync_composite_display_range();
             }
         }
         Ok(())
