@@ -1318,12 +1318,12 @@ fn default_display_range(plane: &PixelPlane) -> DisplayRange {
 
 /// Java's `(int)Math.round(double)`: `floor(value + 0.5)` narrowed through a
 /// long, with NaN mapping to 0 like the JVM cast.
-fn java_round_to_i32(value: f64) -> i32 {
+pub fn java_round_to_i32(value: f64) -> i32 {
     ((value + 0.5).floor() as i64) as i32
 }
 
 /// TypeConverter.convertShortToByte (TypeConverter.java 49-63) with scaling.
-pub(crate) fn short_to_byte(pixel: u16, min: i32, scale: f64) -> u8 {
+pub fn short_to_byte(pixel: u16, min: i32, scale: f64) -> u8 {
     let mut value = i32::from(pixel).wrapping_sub(min);
     if value < 0 {
         value = 0;

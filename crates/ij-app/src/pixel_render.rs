@@ -1,4 +1,7 @@
-use ij_core::{DisplayRange, Lut256, PixelPlane, ThresholdLevels, byte_display_rgb_table};
+use ij_core::{
+    DisplayRange, Lut256, PixelPlane, ThresholdLevels, byte_display_rgb_table, java_round_to_i32,
+    short_to_byte,
+};
 
 /// Converts an ImageJ PixelPlane into an RGBA8 buffer of size (width * height * 4).
 /// Respects DisplayRange (brightness & contrast) and ThresholdLevels (red highlight).
@@ -88,6 +91,9 @@ pub fn plane_to_rgba_with_lut(
             }
         }
         PixelPlane::Gray16(pixels) => {
+            let min = java_round_to_i32(range.min);
+            let max = java_round_to_i32(range.max);
+            let scale = 256.0 / f64::from(max.wrapping_sub(min).wrapping_add(1));
             for (i, &p) in pixels.iter().take(count).enumerate() {
                 let off = i * 4;
                 if let Some(t) = threshold {
@@ -100,7 +106,7 @@ pub fn plane_to_rgba_with_lut(
                         continue;
                     }
                 }
-                let norm = ((p as f64 - range.min) / span * 255.0).clamp(0.0, 255.0) as usize;
+                let norm = usize::from(short_to_byte(p, min, scale));
                 if let Some(lut) = display_lut {
                     rgba[off] = lut.r[norm];
                     rgba[off + 1] = lut.g[norm];
