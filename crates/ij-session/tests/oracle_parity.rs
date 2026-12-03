@@ -26714,6 +26714,112 @@ fn parity_invert_lut_then_invert_luts_updates_composite_channel_state() {
     assert_eq!(rust.slices, doc0.slices);
 }
 
+#[test]
+fn parity_composite_type_conversion_uses_channel_ranges() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (source_depth, target_depth, zero_second_range) in [
+        (16, 8, false),
+        (32, 8, false),
+        (32, 16, false),
+        (8, 8, false),
+        (8, 16, false),
+        (32, 8, true),
+    ] {
+        let second_range = if source_depth == 8 {
+            (100.0, 200.0)
+        } else {
+            (1000.0, 2000.0)
+        };
+        let second_channel_range = if zero_second_range {
+            (0.0, 0.0)
+        } else {
+            second_range
+        };
+        let selected_channels: &[i32] = if zero_second_range { &[2] } else { &[1, 2] };
+        for &selected_channel in selected_channels {
+            let oracle = bridge
+                .eval_macro(&format!(
+                    "newImage(\"convert\",\"{source_depth}-bit color-mode\",2,1,2,2,1); for(z=1;z<=2;z++){{Stack.setPosition(1,z,1); setPixel(0,0,0); setPixel(1,0,100); Stack.setPosition(2,z,1); setPixel(0,0,{}); setPixel(1,0,{});}} Stack.setChannel(1); setMinAndMax(0,100); Stack.setChannel(2); setMinAndMax({},{}); Stack.setChannel({selected_channel}); run(\"{target_depth}-bit\"); for(z=1;z<=2;z++){{for(c=1;c<=2;c++){{Stack.setPosition(c,z,1); getMinAndMax(mn,mx); getLut(r,g,b); print(\"P\"+((z-1)*2+c)+\"=\"+getPixel(0,0)+\",\"+getPixel(1,0)+\",\"+mn+\",\"+mx+\",\"+r[255]+\",\"+g[255]+\",\"+b[255]);}}}}",
+                    second_range.0,
+                    second_range.1,
+                    second_channel_range.0,
+                    second_channel_range.1
+                ))
+                .unwrap();
+            let mut planes = Vec::new();
+            for _ in 0..2 {
+                for values in [[0.0, 100.0], [second_range.0, second_range.1]] {
+                    planes.push(match source_depth {
+                        8 => PixelPlane::Gray8(values.map(|value| value as u8).to_vec()),
+                        16 => PixelPlane::Gray16(values.map(|value| value as u16).to_vec()),
+                        32 => PixelPlane::Gray32(values.map(|value| value as f32).to_vec()),
+                        _ => unreachable!(),
+                    });
+                }
+            }
+            let mut source =
+                ImageDocument::new_hyperstack("convert", 2, 1, planes, 2, 2, 1).unwrap();
+            source.composite_display = Some(CompositeDisplay::new(
+                2,
+                source.display_range,
+                CompositeDisplayMode::Color,
+            ));
+            source.set_display_range(DisplayRange {
+                min: 0.0,
+                max: 100.0,
+            });
+            source.set_position(2, 2, 1);
+            source.set_display_range(DisplayRange {
+                min: second_channel_range.0,
+                max: second_channel_range.1,
+            });
+            source.set_position(selected_channel, 2, 1);
+
+            let mut session = Session::new();
+            let id = session.insert_doc(source);
+            session
+                .dispatch(if target_depth == 8 {
+                    Command::ConvertTo8Bit
+                } else {
+                    Command::ConvertTo16Bit
+                })
+                .unwrap();
+            let converted = session.get_image_mut(id).unwrap();
+            for z in [1, 2] {
+                for channel in [1, 2] {
+                    converted.set_position(channel, z, 1);
+                    let pixels = match converted.plane() {
+                        PixelPlane::Gray8(values) => {
+                            values.iter().map(|&value| u16::from(value)).collect::<Vec<_>>()
+                        }
+                        PixelPlane::Gray16(values) => values.clone(),
+                        _ => panic!("conversion must produce requested integer type"),
+                    };
+                    let range = converted.display_range;
+                    let lut = &converted.composite_display.as_ref().unwrap().channels
+                        [(channel - 1) as usize]
+                        .lut;
+                    let prefix = format!("P{}=", (z - 1) * 2 + channel);
+                    assert_eq!(
+                        oracle_line(&oracle.stdout, &prefix),
+                        format!(
+                            "{prefix}{},{},{},{},{},{},{}",
+                            pixels[0],
+                            pixels[1],
+                            range.min,
+                            range.max,
+                            lut.r[255],
+                            lut.g[255],
+                            lut.b[255]
+                        ),
+                        "{source_depth}->{target_depth}, selected channel {selected_channel}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn composite_test_doc(mode: CompositeDisplayMode) -> ImageDocument {
     let mut doc = ImageDocument::new_hyperstack(
         "composite-dupe.tif",

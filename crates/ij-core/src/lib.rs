@@ -2679,10 +2679,10 @@ impl ImageDocument {
 
         let current = self.current_slice_index();
         let color256 = matches!(self.slices[current], PixelPlane::Color256 { .. });
-        if color256 {
+        if color256 && self.composite_display.is_none() {
             self.byte_lut_unscaled = false;
             // StackConverter.java 40-44 sends COLOR_256 stacks to
-            // convertRGBToGray8 (93-122), even when the LUT is pseudo-color.
+            // convertRGBToGray8 (93-122) only for non-composite stacks.
             for plane in &mut self.slices {
                 if let PixelPlane::Color256 { pixels, lut } = plane {
                     let converted = pixels
@@ -2699,14 +2699,14 @@ impl ImageDocument {
             return;
         }
 
-        // StackConverter.java 55-56 reads min/max from the current processor
-        // and applies them to every slice (line 70).
-        let min16 = java_round_to_i32(self.display_range.min);
-        let max16 = java_round_to_i32(self.display_range.max);
-        let scale16 = 256.0 / f64::from(max16.wrapping_sub(min16).wrapping_add(1));
-        let min32 = f64::from(self.display_range.min as f32);
-        let max32 = f64::from(self.display_range.max as f32);
-        let scale32 = 255.0 / (max32 - min32);
+        // StackConverter.java 55-56 reads each composite channel's LUT range.
+        let composite_ranges = self.composite_display.as_ref().map(|composite| {
+            composite
+                .channels
+                .iter()
+                .map(|channel| channel.display_range)
+                .collect::<Vec<_>>()
+        });
 
         let all_gray8 = self
             .slices
@@ -2724,36 +2724,82 @@ impl ImageDocument {
         self.slices = self
             .slices
             .iter()
-            .map(|plane| match plane {
-                // A ByteProcessor converts to itself (TypeConverter.java 35-36).
-                PixelPlane::Gray8(pixels) => PixelPlane::Gray8(pixels.clone()),
-                PixelPlane::Gray16(pixels) => PixelPlane::Gray8(
-                    pixels
-                        .iter()
-                        .map(|&px| short_to_byte(px, min16, scale16))
-                        .collect(),
-                ),
-                PixelPlane::Gray32(pixels) => PixelPlane::Gray8(
-                    pixels
-                        .iter()
-                        .map(|&px| float_to_byte(px, min32, scale32))
-                        .collect(),
-                ),
-                PixelPlane::ColorRgb(pixels) => {
-                    PixelPlane::Gray8(pixels.iter().map(|&px| rgb_to_byte(px)).collect())
-                }
-                PixelPlane::Color256 { .. } => {
-                    unreachable!("COLOR_256 stacks are handled above")
+            .enumerate()
+            .map(|(plane_index, plane)| {
+                let channel_range = composite_ranges
+                    .as_ref()
+                    .and_then(|ranges| {
+                        ranges
+                            .get(plane_index % self.n_channels.max(1) as usize)
+                            .copied()
+                    })
+                    .unwrap_or(self.display_range);
+                match plane {
+                    // A ByteProcessor converts to itself (TypeConverter.java 35-36).
+                    PixelPlane::Gray8(pixels) => PixelPlane::Gray8(pixels.clone()),
+                    PixelPlane::Gray16(pixels) => {
+                        let range = if composite_ranges.is_some()
+                            && channel_range.min == 0.0
+                            && channel_range.max == 0.0
+                        {
+                            gray16_display_range(pixels)
+                        } else {
+                            channel_range
+                        };
+                        let min = java_round_to_i32(range.min);
+                        let max = java_round_to_i32(range.max);
+                        let scale = 256.0 / f64::from(max.wrapping_sub(min).wrapping_add(1));
+                        PixelPlane::Gray8(
+                            pixels
+                                .iter()
+                                .map(|&px| short_to_byte(px, min, scale))
+                                .collect(),
+                        )
+                    }
+                    PixelPlane::Gray32(pixels) => {
+                        let range = if composite_ranges.is_some()
+                            && channel_range.min == 0.0
+                            && channel_range.max == 0.0
+                        {
+                            float_processor_range(pixels)
+                        } else {
+                            channel_range
+                        };
+                        let min = f64::from(range.min as f32);
+                        let max = f64::from(range.max as f32);
+                        let scale = 255.0 / (max - min);
+                        PixelPlane::Gray8(
+                            pixels
+                                .iter()
+                                .map(|&px| float_to_byte(px, min, scale))
+                                .collect(),
+                        )
+                    }
+                    PixelPlane::ColorRgb(pixels) => {
+                        PixelPlane::Gray8(pixels.iter().map(|&px| rgb_to_byte(px)).collect())
+                    }
+                    PixelPlane::Color256 { pixels, .. } => PixelPlane::Gray8(pixels.clone()),
                 }
             })
             .collect();
-        if !all_gray8 {
+        let converted_range = DisplayRange {
+            min: 0.0,
+            max: 255.0,
+        };
+        let channel_index = (self.get_channel() - 1) as usize;
+        if let Some(composite) = &mut self.composite_display {
+            for channel in &mut composite.channels {
+                channel.display_range = converted_range;
+            }
+            self.display_range = composite
+                .channels
+                .get(channel_index)
+                .map(|channel| channel.display_range)
+                .unwrap_or(converted_range);
+        } else if !all_gray8 {
             // StackConverter.java 77-78 does not set a display range, so the
             // new ByteProcessors keep their default 0..255.
-            self.display_range = DisplayRange {
-                min: 0.0,
-                max: 255.0,
-            };
+            self.display_range = converted_range;
         }
     }
 
@@ -2867,54 +2913,110 @@ impl ImageDocument {
         } else {
             self.display_range
         };
-        let min = f64::from(range.min as f32);
-        let max = f64::from(range.max as f32);
-        let scale = if (max - min) == 0.0 {
-            1.0
+        let composite_ranges = if self.n_channels > 1 {
+            self.composite_display.as_ref().map(|composite| {
+                composite
+                    .channels
+                    .iter()
+                    .map(|channel| channel.display_range)
+                    .collect::<Vec<_>>()
+            })
         } else {
-            65535.0 / (max - min)
+            None
         };
         self.slices = self
             .slices
             .iter()
-            .map(|plane| match plane {
-                // convertByteToShort keeps the 8-bit value (TypeConverter.java
-                // 149-160).
-                PixelPlane::Gray8(pixels) => {
-                    PixelPlane::Gray16(pixels.iter().map(|&px| u16::from(px)).collect())
-                }
-                // convertToShort returns the ShortProcessor itself
-                // (TypeConverter.java 151).
-                PixelPlane::Gray16(pixels) => PixelPlane::Gray16(pixels.clone()),
-                // Every slice is converted with the current processor's range
-                // (StackConverter.java 167-171).
-                PixelPlane::Gray32(pixels) => PixelPlane::Gray16(
-                    pixels
-                        .iter()
-                        .map(|&px| float_to_short(px, min, scale))
-                        .collect(),
-                ),
-                PixelPlane::ColorRgb(_) | PixelPlane::Color256 { .. } => {
-                    unreachable!("color stacks were rejected above")
+            .enumerate()
+            .map(|(plane_index, plane)| {
+                let channel_range = composite_ranges
+                    .as_ref()
+                    .and_then(|ranges| {
+                        ranges
+                            .get(plane_index % self.n_channels.max(1) as usize)
+                            .copied()
+                    })
+                    .unwrap_or(range);
+                let channel_range = if composite_ranges.is_some()
+                    && source_is_32
+                    && channel_range.min == 0.0
+                    && channel_range.max == 0.0
+                {
+                    match plane {
+                        PixelPlane::Gray32(pixels) => float_processor_range(pixels),
+                        _ => channel_range,
+                    }
+                } else {
+                    channel_range
+                };
+                let min = f64::from(channel_range.min as f32);
+                let max = f64::from(channel_range.max as f32);
+                let scale = if (max - min) == 0.0 {
+                    1.0
+                } else {
+                    65535.0 / (max - min)
+                };
+                match plane {
+                    // convertByteToShort keeps the 8-bit value (TypeConverter.java 149-160).
+                    PixelPlane::Gray8(pixels) => {
+                        PixelPlane::Gray16(pixels.iter().map(|&px| u16::from(px)).collect())
+                    }
+                    // convertToShort returns the ShortProcessor itself (TypeConverter.java 151).
+                    PixelPlane::Gray16(pixels) => PixelPlane::Gray16(pixels.clone()),
+                    // StackConverter.java 167-171 uses each channel LUT range
+                    // for composite stacks and the current range for plain stacks.
+                    PixelPlane::Gray32(pixels) => PixelPlane::Gray16(
+                        pixels
+                            .iter()
+                            .map(|&px| float_to_short(px, min, scale))
+                            .collect(),
+                    ),
+                    PixelPlane::ColorRgb(_) | PixelPlane::Color256 { .. } => {
+                        unreachable!("color stacks were rejected above")
+                    }
                 }
             })
             .collect();
         if source_is_32 {
             // StackConverter.java 178-179 resets the display range.
-            self.display_range = DisplayRange {
+            let converted_range = DisplayRange {
                 min: 0.0,
                 max: 65535.0,
             };
+            let channel_index = (self.get_channel() - 1) as usize;
+            if let Some(composite) = &mut self.composite_display {
+                if composite_ranges.is_some() {
+                    for channel in &mut composite.channels {
+                        channel.display_range = converted_range;
+                    }
+                    self.display_range = composite
+                        .channels
+                        .get(channel_index)
+                        .map(|channel| channel.display_range)
+                        .unwrap_or(converted_range);
+                } else {
+                    self.display_range = converted_range;
+                }
+            } else {
+                self.display_range = converted_range;
+            }
         } else {
-            // A GRAY8 stack leaves every new ShortProcessor with the range
-            // ImageStack.addSlice captured from the first added slice
-            // (ImageStack.java 116-119); getProcessor then applies that stack
-            // range to every slice (ImageStack.java 330-331). This is the
-            // first slice, not the current one.
-            let PixelPlane::Gray16(pixels) = &self.slices[0] else {
-                unreachable!("conversion always produces Gray16")
-            };
-            self.display_range = gray16_display_range(pixels);
+            if composite_ranges.is_some() {
+                let channel_index = (self.get_channel() - 1) as usize;
+                self.display_range = self
+                    .composite_display
+                    .as_ref()
+                    .and_then(|composite| composite.channels.get(channel_index))
+                    .map(|channel| channel.display_range)
+                    .unwrap_or(range);
+            } else {
+                // A GRAY8 stack leaves every new ShortProcessor with the range
+                // captured from the first added slice (ImageStack.java 116-119).
+                let PixelPlane::Gray16(pixels) = &self.slices[0] else {
+                    unreachable!("conversion always produces Gray16")
+                };
+                self.display_range = gray16_display_range(pixels);
+            }
         }
         Ok(())
     }

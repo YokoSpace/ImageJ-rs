@@ -522,6 +522,28 @@ fn composite_rgb_conversion_rejects_without_modifying_document() {
 }
 
 #[test]
+fn composite_raster_saves_reject_before_replacing_files() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    let mut source = ImageDocument::new_hyperstack("color",1,1,vec![PixelPlane::Gray8(vec![128]);2],2,1,1).unwrap();
+    source.composite_display = Some(CompositeDisplay::new(2,source.display_range,CompositeDisplayMode::Color));
+    source.set_position(2,1,1);
+    let directory = tempfile::tempdir().unwrap();
+    for extension in ["png","jpg"] {
+        let path = directory.path().join(format!("image.{extension}"));
+        for existing in [false,true] {
+            if existing { std::fs::write(&path,b"existing image").unwrap(); }
+            let result = if extension=="png" { ij_io::save_png(&path,&source) } else { ij_io::save_jpeg(&path,&source,95) };
+            assert!(result.unwrap_err().to_string().contains("composite"));
+            if existing {
+                assert_eq!(std::fs::read(&path).unwrap(), b"existing image");
+            } else {
+                assert!(!path.exists());
+            }
+        }
+    }
+}
+
+#[test]
 fn gray8_threshold_highlight_red() {
     // Test that 8-bit pixels within active threshold are rendered in classic RED_LUT (255, 0, 0, 255)
     let plane = PixelPlane::Gray8(vec![10, 50, 100, 150, 220]);
