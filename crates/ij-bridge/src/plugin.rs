@@ -1369,6 +1369,8 @@ impl PluginBridge {
         let mut transfer = request.image.clone();
         transfer.roi = None;
         transfer.snapshot = None;
+        transfer.snapshot_byte_lut_unscaled = None;
+        transfer.snapshot_lut = None;
         save_tiff(&input_path, &transfer)?;
 
         let _guard_work_dir;
@@ -1555,6 +1557,8 @@ impl PluginBridge {
         image.snapshot = None;
         image.snapshot_dimensions = None;
         image.snapshot_display_range = None;
+        image.snapshot_byte_lut_unscaled = None;
+        image.snapshot_lut = None;
 
         Ok(PluginFilterRun {
             image,

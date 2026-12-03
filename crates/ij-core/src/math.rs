@@ -159,6 +159,8 @@ impl ImageDocument {
             self.snapshot = None;
             self.snapshot_dimensions = None;
             self.snapshot_display_range = None;
+            self.snapshot_byte_lut_unscaled = None;
+            self.snapshot_lut = None;
         } else {
             self.save_snapshot();
             self.snapshot_display_range = Some(self.display_range);
@@ -558,6 +560,8 @@ impl ImageDocument {
             // Undo.reset() (216): whole-stack edits have no undo.
             self.snapshot = None;
             self.snapshot_display_range = None;
+            self.snapshot_byte_lut_unscaled = None;
+            self.snapshot_lut = None;
             for index in 0..self.slices.len() {
                 let src = if size2 == 1 {
                     &src_current

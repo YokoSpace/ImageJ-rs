@@ -1097,6 +1097,8 @@ impl Session {
         doc.snapshot = snapshot;
         if mark_dirty {
             doc.snapshot_display_range = None;
+            doc.snapshot_byte_lut_unscaled = None;
+            doc.snapshot_lut = None;
             self.dirty_images.insert(ticket.target);
         }
         self.bump_image_revision(ticket.target);
@@ -1495,7 +1497,7 @@ impl Session {
                     let doc = self.active_doc_mut()?;
                     let range = DisplayRange { min, max };
                     let changed = preview_original.unwrap_or(doc.display_range) != range;
-                    doc.display_range = range;
+                    doc.set_display_range(range);
                     changed
                 };
                 if changed {
@@ -1509,7 +1511,7 @@ impl Session {
                 let id = self.active_image.ok_or(SessionError::NoActiveImage)?;
                 let original = self.images.get(&id).ok_or(SessionError::NoActiveImage)?.display_range;
                 self.preview_display_ranges.entry(id).or_insert(original);
-                self.active_doc_mut()?.display_range = DisplayRange { min, max };
+                self.active_doc_mut()?.set_display_range(DisplayRange { min, max });
                 Ok(CommandOutcome::Updated)
             }
             Command::ApplyDisplayLut => {
@@ -1538,7 +1540,7 @@ impl Session {
                     let doc = self.active_doc_mut()?;
                     let range = DisplayRange { min, max };
                     let changed = preview_original.unwrap_or(doc.display_range) != range;
-                    doc.display_range = range;
+                    doc.set_display_range(range);
                     changed
                 };
                 if changed {
@@ -1554,7 +1556,7 @@ impl Session {
                     let doc = self.active_doc_mut()?;
                     let range = DisplayRange { min, max };
                     let changed = preview_original.unwrap_or(doc.display_range) != range;
-                    doc.display_range = range;
+                    doc.set_display_range(range);
                     changed
                 };
                 if changed {
@@ -2366,7 +2368,7 @@ impl Session {
                 Ok(CommandOutcome::Updated)
             }
             Command::ConvertToRgb => {
-                self.active_doc_mut()?.convert_to_rgb();
+                self.active_doc_mut()?.convert_to_rgb()?;
                 self.mark_active_dirty();
                 self.macro_recorder.push("run(\"RGB Color\");".into());
                 Ok(CommandOutcome::Updated)

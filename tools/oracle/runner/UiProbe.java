@@ -4,11 +4,15 @@ import ij.IJ;
 import ij.ImageJ;
 import ij.ImagePlus;
 import ij.WindowManager;
+import ij.CompositeImage;
 import ij.gui.ImageWindow;
 import ij.macro.Interpreter;
+import ij.plugin.Duplicator;
 import ij.plugin.ZProjector;
+import ij.process.ImageProcessor;
 import ij.measure.ResultsTable;
 import ij.plugin.filter.Analyzer;
+import java.awt.image.BufferedImage;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import sun.misc.Unsafe;
@@ -132,6 +136,103 @@ public final class UiProbe {
                 .append(cm.getBlue(index));
         }
         return out.toString();
+    }
+
+    public static String makeSingleChannelComposite(String mode) {
+        ImagePlus image = currentImage();
+        int displayMode = "color".equalsIgnoreCase(mode)
+            ? CompositeImage.COLOR
+            : CompositeImage.GRAYSCALE;
+        ImagePlus composite = new CompositeImage(image, displayMode);
+        WindowManager.setTempCurrentImage(composite);
+        return String.valueOf(composite.isComposite());
+    }
+
+    public static String duplicateCurrentFullStack(String unused) {
+        ImagePlus image = currentImage();
+        ImagePlus duplicate = new Duplicator().run(image);
+        duplicate.setPosition(image.getChannel(), image.getSlice(), image.getFrame());
+        WindowManager.setTempCurrentImage(duplicate);
+        return String.valueOf(duplicate.isComposite());
+    }
+
+    public static String duplicateCurrentStackRange(String range) {
+        String[] slices = range.split(",");
+        ImagePlus duplicate = new Duplicator().run(
+            currentImage(),
+            Integer.parseInt(slices[0]),
+            Integer.parseInt(slices[1])
+        );
+        WindowManager.setTempCurrentImage(duplicate);
+        return String.valueOf(duplicate.isComposite());
+    }
+
+    public static String duplicateCurrentCrop(String unused) {
+        ImagePlus duplicate = new Duplicator().crop(currentImage());
+        WindowManager.setTempCurrentImage(duplicate);
+        return String.valueOf(duplicate.isComposite());
+    }
+
+    public static String processorDisplayRange(String unused) {
+        ImageProcessor processor = currentImage().getProcessor();
+        return processor.getMin() + "," + processor.getMax();
+    }
+
+    public static String refreshImage(String unused) {
+        currentImage().updateImage();
+        return "";
+    }
+
+    public static String imageRenderedRgb(String unused) {
+        ImagePlus image = currentImage();
+        image.updateImage();
+        ImageProcessor rendered = new ij.process.ColorProcessor(image.getImage());
+        StringBuilder result = new StringBuilder();
+        for (int x = 0; x < rendered.getWidth(); x++) {
+            if (x > 0) result.append(';');
+            int rgb = rendered.getPixel(x, 0);
+            result.append((rgb >> 16) & 255).append(',')
+                .append((rgb >> 8) & 255).append(',').append(rgb & 255);
+        }
+        return result.toString();
+    }
+
+    public static String applyBrightnessContrast(String unused) throws Exception {
+        ij.plugin.frame.ContrastAdjuster adjuster = new ij.plugin.frame.ContrastAdjuster();
+        try {
+            adjuster.run("");
+            Method apply = ij.plugin.frame.ContrastAdjuster.class.getDeclaredMethod(
+                "apply", ImagePlus.class, ImageProcessor.class);
+            apply.setAccessible(true);
+            ImagePlus imp = currentImage();
+            apply.invoke(adjuster, imp, imp.getProcessor());
+            return imp.getDisplayRangeMin() + "," + imp.getDisplayRangeMax();
+        } finally {
+            adjuster.close();
+        }
+    }
+
+    public static String foregroundColorAt(String x) {
+        ImagePlus image = currentImage();
+        new ij.gui.ImageCanvas(image).setDrawingColor(Integer.parseInt(x), 0, false);
+        java.awt.Color color = ij.gui.Toolbar.getForegroundColor();
+        return color.getRed() + "," + color.getGreen() + "," + color.getBlue();
+    }
+
+    public static String renderedRgb(String unused) {
+        BufferedImage rendered = currentImage().getProcessor().getBufferedImage();
+        StringBuilder result = new StringBuilder();
+        for (int x = 0; x < rendered.getWidth(); x++) {
+            if (x > 0)
+                result.append(';');
+            int rgb = rendered.getRGB(x, 0);
+            result.append((rgb >> 16) & 0xff)
+                .append(',')
+                .append((rgb >> 8) & 0xff)
+                .append(',')
+                .append(rgb & 0xff);
+        }
+        return result.toString();
     }
 
     private static ImagePlus currentImage() {
