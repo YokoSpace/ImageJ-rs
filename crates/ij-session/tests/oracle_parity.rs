@@ -14619,7 +14619,7 @@ fn parity_convert_to_rgb_gray8_display_ranges_match_java_oracle() {
             .output_image
             .expect("oracle must return saved TIFF");
 
-        doc.convert_to_rgb();
+        doc.convert_to_rgb().unwrap();
         assert_rgb_matches_oracle(&doc, &oracle_doc, &format!("gray8 range {min}..{max}"));
     }
 }
@@ -14642,7 +14642,7 @@ fn parity_convert_to_rgb_gray16_display_ranges_match_java_oracle() {
             .output_image
             .expect("oracle must return saved TIFF");
 
-        doc.convert_to_rgb();
+        doc.convert_to_rgb().unwrap();
         assert_rgb_matches_oracle(&doc, &oracle_doc, &format!("gray16 range {min}..{max}"));
     }
 }
@@ -14681,7 +14681,7 @@ fn parity_convert_to_rgb_gray32_display_ranges_match_java_oracle() {
             .output_image
             .expect("oracle must return saved TIFF");
 
-        doc.convert_to_rgb();
+        doc.convert_to_rgb().unwrap();
         assert_rgb_matches_oracle(&doc, &oracle_doc, &format!("gray32 range {min}..{max}"));
     }
 }
@@ -14714,7 +14714,7 @@ fn parity_convert_to_rgb_indexed_color_luts_match_java_oracle() {
                 .output_image
                 .expect("oracle must return saved TIFF");
 
-            doc.convert_to_rgb();
+            doc.convert_to_rgb().unwrap();
             assert_rgb_matches_oracle(&doc, &oracle_doc, &format!("{name} range {min}..{max}"));
         }
     }
@@ -14729,7 +14729,7 @@ fn parity_convert_to_rgb_uses_inverted_gray16_display_lut() {
         .unwrap();
     let oracle_doc = oracle.output_image.expect("oracle must return saved TIFF");
     doc.invert_lut().unwrap();
-    doc.convert_to_rgb();
+    doc.convert_to_rgb().unwrap();
     assert_rgb_matches_oracle(&doc, &oracle_doc, "inverted gray16 display LUT");
 }
 
@@ -14801,7 +14801,7 @@ fn parity_convert_to_rgb_rgb_is_a_noop_like_java_oracle() {
         .output_image
         .expect("oracle must return saved TIFF");
 
-    doc.convert_to_rgb();
+    doc.convert_to_rgb().unwrap();
     assert_eq!(doc.slices, before);
     assert_rgb_matches_oracle(&doc, &oracle_doc, "rgb no-op");
 }
@@ -14902,7 +14902,7 @@ fn parity_convert_to_rgb_stacks_match_java_oracle() {
             .output_image
             .expect("oracle must return saved TIFF");
 
-        doc.convert_to_rgb();
+        doc.convert_to_rgb().unwrap();
         assert_rgb_matches_oracle(&doc, &oracle_doc, name);
         assert_eq!(doc.slice_labels, oracle_doc.slice_labels, "{name}: labels");
         assert_eq!(doc.current_slice, 2, "{name}: current slice");
@@ -14933,7 +14933,7 @@ fn convert_to_rgb_preserves_roi_and_undo_matches_java_oracle() {
         .output_image
         .expect("oracle must return saved TIFF");
 
-    doc.convert_to_rgb();
+    doc.convert_to_rgb().unwrap();
     assert!(
         matches!(doc.plane(), PixelPlane::ColorRgb(_)),
         "RGB Color must change the pixel type"
@@ -14957,7 +14957,7 @@ fn convert_to_rgb_of_a_stack_has_no_undo() {
         PixelPlane::Gray8(vec![2; 48]),
         PixelPlane::Gray8(vec![3; 48]),
     ]);
-    doc.convert_to_rgb();
+    doc.convert_to_rgb().unwrap();
     assert!(
         matches!(doc.plane(), PixelPlane::ColorRgb(_)),
         "stack conversion must produce RGB"
@@ -22171,7 +22171,7 @@ fn parity_zproject_indexed_lut_survives_byte_outputs() {
         } else {
             assert!(matches!(projected.plane(), PixelPlane::Gray32(_)));
         }
-        projected.convert_to_rgb();
+        projected.convert_to_rgb().unwrap();
         assert_plane_matches_oracle_nan_aware(projected.plane(), oracle.plane(), label);
     }
 }

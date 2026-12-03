@@ -72,6 +72,7 @@ impl ImageDocument {
             self.snapshot = None;
             self.snapshot_dimensions = None;
             self.snapshot_display_range = None;
+            self.snapshot_byte_lut_unscaled = None;
         }
         let indices: Vec<usize> = if options.whole_stack {
             (0..self.slices.len()).collect()
@@ -154,6 +155,7 @@ impl ImageDocument {
             self.snapshot = None;
             self.snapshot_dimensions = None;
             self.snapshot_display_range = None;
+            self.snapshot_byte_lut_unscaled = None;
         }
         let planes = self
             .slices
@@ -330,6 +332,7 @@ impl ImageDocument {
         self.position[1] = self.current_slice;
         self.snapshot = None;
         self.snapshot_dimensions = None;
+        self.snapshot_byte_lut_unscaled = None;
         if self.calibration.scaled() {
             self.calibration.pixel_depth *= old_depth as f64 / new_depth as f64;
         }

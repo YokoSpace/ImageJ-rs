@@ -168,6 +168,7 @@ impl ImageDocument {
         self.snapshot = None;
         self.snapshot_dimensions = None;
         self.snapshot_display_range = None;
+        self.snapshot_byte_lut_unscaled = None;
 
         if use_local {
             self.convert_stack_to_binary_slice_local(method, dark_background)

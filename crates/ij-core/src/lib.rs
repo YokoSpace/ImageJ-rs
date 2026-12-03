@@ -1686,7 +1686,7 @@ pub struct ImageDocument {
     #[serde(default)]
     pub snapshot_display_range: Option<DisplayRange>,
     #[serde(default)]
-    pub snapshot_byte_lut_unscaled: bool,
+    pub snapshot_byte_lut_unscaled: Option<bool>,
 }
 
 impl ImageDocument {
@@ -1757,7 +1757,7 @@ impl ImageDocument {
             snapshot: None,
             snapshot_dimensions: None,
             snapshot_display_range: None,
-            snapshot_byte_lut_unscaled: false,
+            snapshot_byte_lut_unscaled: None,
         })
     }
 
@@ -2661,6 +2661,7 @@ impl ImageDocument {
         };
         self.slices[0] = converted;
         if new_processor {
+            self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
             self.byte_lut_unscaled = false;
             self.snapshot_display_range = Some(self.display_range);
             // A new ByteProcessor starts with the default 0..255 range.
@@ -2818,6 +2819,7 @@ impl ImageDocument {
             ),
             PixelPlane::Color256 { .. } => unreachable!("COLOR_256 was rejected above"),
         };
+        self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
         self.byte_lut_unscaled = false;
         self.slices[0] = converted;
         // `imp.setProcessor` installs a fresh ShortProcessor whose range is
@@ -2958,6 +2960,7 @@ impl ImageDocument {
         };
         let converted_range =
             range_after_float_conversion(&self.slices[0], &converted, self.display_range);
+        self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
         self.byte_lut_unscaled = false;
         self.slices[0] = converted;
         // ImageConverter.java 188 restores the original display range via
@@ -3031,7 +3034,16 @@ impl ImageDocument {
     /// default non-inverting grayscale LUT is the only one that can be
     /// reproduced; an inverting LUT on those types is not representable. An
     /// inverting LUT on a `Color256` plane is representable and honored.
-    pub fn convert_to_rgb(&mut self) {
+    /// Composite documents are rejected because ImageJ routes them through
+    /// `RGBStackConverter` (StackConverter.java 229-231), which uses a
+    /// different channel projection.
+    pub fn convert_to_rgb(&mut self) -> Result<(), CoreError> {
+        if self.composite_display.is_some() {
+            return Err(CoreError::InvalidOperation(
+                "RGB conversion is not supported for composite images",
+            ));
+        }
+
         let is_stack = self.slices.len() > 1;
         let mut range = if is_stack {
             self.display_range
@@ -3049,7 +3061,6 @@ impl ImageDocument {
             // no-op.
             self.save_snapshot();
         }
-        self.byte_lut_unscaled = false;
         // ImageConverter.java 193-194 and ImageProcessor.convertToRGB leave
         // RGB planes alone.
         if self
@@ -3057,8 +3068,14 @@ impl ImageDocument {
             .iter()
             .all(|plane| matches!(plane, PixelPlane::ColorRgb(_)))
         {
-            return;
+            self.byte_lut_unscaled = false;
+            return Ok(());
         }
+
+        if !is_stack {
+            self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
+        }
+        self.byte_lut_unscaled = false;
 
         let current = self.current_slice_index();
         if let PixelPlane::Gray32(pixels) = &self.slices[current] {
@@ -3083,19 +3100,20 @@ impl ImageDocument {
             min: 0.0,
             max: 255.0,
         };
+        Ok(())
     }
 
     fn clear_snapshot(&mut self) {
         self.snapshot = None;
         self.snapshot_dimensions = None;
         self.snapshot_display_range = None;
-        self.snapshot_byte_lut_unscaled = false;
+        self.snapshot_byte_lut_unscaled = None;
     }
 
     pub fn save_snapshot(&mut self) {
         self.snapshot = Some(self.slices.clone());
         self.snapshot_dimensions = Some((self.width, self.height));
-        self.snapshot_byte_lut_unscaled = self.byte_lut_unscaled;
+        self.snapshot_byte_lut_unscaled = None;
         self.snapshot_display_range = None;
     }
 
@@ -3112,7 +3130,7 @@ impl ImageDocument {
             let expected = (dimensions.0 as usize).saturating_mul(dimensions.1 as usize);
             if prev.iter().any(|plane| plane.len() != expected) {
                 self.snapshot_display_range = None;
-                self.snapshot_byte_lut_unscaled = false;
+                self.snapshot_byte_lut_unscaled = None;
                 return false;
             }
             self.slices = prev;
@@ -3120,15 +3138,16 @@ impl ImageDocument {
             self.height = dimensions.1;
             if let Some(display_range) = self.snapshot_display_range.take() {
                 self.display_range = display_range;
-                self.byte_lut_unscaled = self.snapshot_byte_lut_unscaled;
             }
-            self.snapshot_byte_lut_unscaled = false;
+            if let Some(byte_lut_unscaled) = self.snapshot_byte_lut_unscaled.take() {
+                self.byte_lut_unscaled = byte_lut_unscaled;
+            }
             let size = self.slices.len().max(1) as u32;
             self.current_slice = self.current_slice.clamp(1, size);
             true
         } else {
             self.snapshot_display_range = None;
-            self.snapshot_byte_lut_unscaled = false;
+            self.snapshot_byte_lut_unscaled = None;
             false
         }
     }
@@ -6901,7 +6920,7 @@ mod tests {
         .unwrap();
         let original = doc.plane().clone();
         doc.display_range = DisplayRange { min: 100.0, max: 500.0 };
-        doc.convert_to_rgb();
+        doc.convert_to_rgb().unwrap();
         assert!(matches!(doc.plane(), PixelPlane::ColorRgb(_)));
         assert_eq!(doc.display_range, DisplayRange { min: 0.0, max: 255.0 });
         assert!(doc.undo());
@@ -6918,14 +6937,14 @@ mod tests {
             ],
         )
         .unwrap();
-        stack.convert_to_rgb();
+        stack.convert_to_rgb().unwrap();
         assert!(!stack.undo(), "stack type conversions have no undo");
     }
 
     #[test]
     fn rgb_conversion_expands_gray_and_indexed_planes_through_their_luts() {
         let mut gray = ImageDocument::new("rgb-gray", 2, 1, PixelPlane::Gray8(vec![0, 255])).unwrap();
-        gray.convert_to_rgb();
+        gray.convert_to_rgb().unwrap();
         assert_eq!(
             gray.plane(),
             &PixelPlane::ColorRgb(vec![0xff00_0000, 0xffff_ffff])
@@ -6945,7 +6964,7 @@ mod tests {
             },
         )
         .unwrap();
-        inverted.convert_to_rgb();
+        inverted.convert_to_rgb().unwrap();
         assert_eq!(
             inverted.plane(),
             &PixelPlane::ColorRgb(vec![0xffff_ffff, 0xff00_0000])

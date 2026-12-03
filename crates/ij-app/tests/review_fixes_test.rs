@@ -165,7 +165,10 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
                print("UNDO32_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
                seedSingle("pixel-undo"); run("Invert","slice"); setMinAndMax(64,192); run("Undo");
                print("PIXEL_UNDO_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
-               print("PIXEL_UNDO_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));"#,
+               print("PIXEL_UNDO_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               seedSingle("math-undo"); run("Add...", "value=1"); setMinAndMax(64,192); run("Undo");
+               print("MATH_UNDO_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("MATH_UNDO_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));"#,
         )
         .unwrap();
 
@@ -303,7 +306,7 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
         vec![PixelPlane::Gray8(single_pixels.clone())],
         range,
     );
-    rgb_single.convert_to_rgb();
+    rgb_single.convert_to_rgb().unwrap();
     assert_eq!(
         rgb_single.display_range,
         parse_oracle_display_range(&oracle.stdout, "RGB_SINGLE_RANGE=")
@@ -318,7 +321,7 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
     );
 
     let mut rgb_stack = unscaled_doc("rgb-stack", stack_planes.clone(), range);
-    rgb_stack.convert_to_rgb();
+    rgb_stack.convert_to_rgb().unwrap();
     assert_eq!(
         rgb_stack.display_range,
         parse_oracle_display_range(&oracle.stdout, "RGB_STACK1_RANGE=")
@@ -487,6 +490,35 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
                 .unwrap()
         )
     );
+
+    let mut math_session = Session::new();
+    math_session.insert_doc(unscaled_doc("math-undo", vec![PixelPlane::Gray8(vec![32, 64, 192, 224, 0, 255])], range));
+    math_session.dispatch(Command::Math {
+        operation: ij_core::math::MathOperation::Add(1.0),
+        whole_stack: false,
+    }).unwrap();
+    math_session.dispatch(Command::SetDisplayRange { min: range.min, max: range.max }).unwrap();
+    math_session.dispatch(Command::Undo).unwrap();
+    let math_undo = math_session.active_doc().unwrap();
+    assert_eq!(math_undo.display_range, parse_oracle_display_range(&oracle.stdout, "MATH_UNDO_RANGE="));
+    assert_eq!(
+        rendered_rgb(math_undo),
+        parse_rgb_triplets(oracle_line(&oracle.stdout, "MATH_UNDO_RGB=").strip_prefix("MATH_UNDO_RGB=").unwrap())
+    );
+}
+
+#[test]
+fn composite_rgb_conversion_rejects_without_modifying_document() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    for channels in [1, 2] {
+        let mut source = ImageDocument::new_hyperstack("composite", 1, 1, vec![PixelPlane::Gray8(vec![128]); channels], channels as u32, 1, 1).unwrap();
+        source.composite_display = Some(CompositeDisplay::new(channels as u32, source.display_range, CompositeDisplayMode::Color));
+        let mut session = Session::new();
+        session.insert_doc(source.clone());
+        let error = session.dispatch(Command::ConvertToRgb).unwrap_err();
+        assert!(error.to_string().contains("composite"));
+        assert_eq!(session.active_doc().unwrap(), &source);
+    }
 }
 
 #[test]
