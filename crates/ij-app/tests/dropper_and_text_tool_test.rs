@@ -84,6 +84,85 @@ fn alt_dropper_sets_background() {
 }
 
 #[test]
+fn grayscale_composite_render_and_dropper_match_java() {
+    use ij_bridge::JavaOracleBridge;
+    use ij_core::{CompositeDisplay, CompositeDisplayMode, DisplayRange, ImageDocument, PixelPlane};
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let bridge =
+        JavaOracleBridge::locate_from_repo_root(root.parent().unwrap().parent().unwrap()).unwrap();
+    for inverted in [false, true] {
+        let operation = if inverted {
+            "run(\"Invert LUT\");"
+        } else {
+            ""
+        };
+        let oracle = bridge.eval_macro(&format!(
+            "newImage(\"gray\",\"8-bit grayscale-mode\",2,1,2,1,1); for(c=1;c<=2;c++){{Stack.setChannel(c); setPixel(0,0,128); setPixel(1,0,255); setMinAndMax(0,255);}} Stack.setChannel(1); {operation} for(i=0;i<3;i++){{c=1; if(i==1)c=2; Stack.setChannel(c); print(\"RGB\"+i+\"=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));}}"
+        ))
+        .unwrap();
+        let range = DisplayRange {
+            min: 0.0,
+            max: 255.0,
+        };
+        let mut source = ImageDocument::new_hyperstack(
+            "gray",
+            2,
+            1,
+            vec![PixelPlane::Gray8(vec![128, 255]); 2],
+            2,
+            1,
+            1,
+        )
+        .unwrap();
+        source.composite_display = Some(CompositeDisplay::new(
+            2,
+            range,
+            CompositeDisplayMode::Grayscale,
+        ));
+        if inverted {
+            source.invert_lut().unwrap();
+        }
+        let ctx = Context::default();
+        let mut app = ImageJApp::new();
+        let id = app.session.insert_doc(source);
+        app.active_tool = Tool::Dropper;
+        for (index, channel) in [1, 2, 1].into_iter().enumerate() {
+            app.session
+                .get_image_mut(id)
+                .unwrap()
+                .set_position(channel, 1, 1);
+            let prefix = format!("RGB{index}=");
+            let values = oracle
+                .stdout
+                .lines()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .unwrap();
+            let expected: Vec<u8> = values
+                .split(';')
+                .flat_map(|pixel| pixel.split(','))
+                .map(|value| value.parse().unwrap())
+                .collect();
+            let doc = app.session.get_image(id).unwrap();
+            let rgba = ij_app::pixel_render::plane_to_rgba_with_lut(
+                doc.plane(),
+                doc.width,
+                doc.height,
+                doc.rendering_display_range(),
+                None,
+                doc.current_display_lut(),
+            );
+            let rgb: Vec<u8> = rgba
+                .chunks_exact(4)
+                .flat_map(|pixel| pixel[..3].iter().copied())
+                .collect();
+            assert_eq!(rgb, expected);
+            click(&ctx, &mut app, id, 0.0, 0.0);
+            assert_eq!(app.session.foreground_color, &expected[..3]);
+        }
+    }
+}
+
+#[test]
 fn text_selection_stays_cleared_after_select_none() {
     let ctx = Context::default();
     let mut app = ImageJApp::new();

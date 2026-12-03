@@ -183,6 +183,20 @@ public final class UiProbe {
         return "";
     }
 
+    public static String imageRenderedRgb(String unused) {
+        ImagePlus image = currentImage();
+        image.updateImage();
+        ImageProcessor rendered = new ij.process.ColorProcessor(image.getImage());
+        StringBuilder result = new StringBuilder();
+        for (int x = 0; x < rendered.getWidth(); x++) {
+            if (x > 0) result.append(';');
+            int rgb = rendered.getPixel(x, 0);
+            result.append((rgb >> 16) & 255).append(',')
+                .append((rgb >> 8) & 255).append(',').append(rgb & 255);
+        }
+        return result.toString();
+    }
+
     public static String applyBrightnessContrast(String unused) throws Exception {
         ij.plugin.frame.ContrastAdjuster adjuster = new ij.plugin.frame.ContrastAdjuster();
         try {
