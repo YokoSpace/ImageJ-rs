@@ -1,4 +1,4 @@
-use ij_core::{DisplayRange, Lut256, PixelPlane, ThresholdLevels};
+use ij_core::{DisplayRange, Lut256, PixelPlane, ThresholdLevels, byte_display_rgb_table};
 
 /// Converts an ImageJ PixelPlane into an RGBA8 buffer of size (width * height * 4).
 /// Respects DisplayRange (brightness & contrast) and ThresholdLevels (red highlight).
@@ -29,6 +29,7 @@ pub fn plane_to_rgba_with_lut(
 
     match plane {
         PixelPlane::Gray8(pixels) => {
+            let indices = byte_display_rgb_table(&Lut256::default(), range.min, range.max);
             for (i, &p) in pixels.iter().take(count).enumerate() {
                 let off = i * 4;
                 if let Some(t) = threshold {
@@ -42,7 +43,7 @@ pub fn plane_to_rgba_with_lut(
                         continue;
                     }
                 }
-                let norm = ((p as f64 - range.min) / span * 255.0).clamp(0.0, 255.0) as usize;
+                let norm = (indices[p as usize] & 255) as usize;
                 if let Some(lut) = display_lut {
                     rgba[off] = lut.r[norm];
                     rgba[off + 1] = lut.g[norm];
@@ -57,6 +58,7 @@ pub fn plane_to_rgba_with_lut(
             }
         }
         PixelPlane::Color256 { pixels, lut } => {
+            let indices = byte_display_rgb_table(&Lut256::default(), range.min, range.max);
             let lut = display_lut.unwrap_or(lut);
             let has_lut = lut.r.len() == 256 && lut.g.len() == 256 && lut.b.len() == 256;
             for (i, &p) in pixels.iter().take(count).enumerate() {
@@ -71,7 +73,7 @@ pub fn plane_to_rgba_with_lut(
                         continue;
                     }
                 }
-                let norm = ((p as f64 - range.min) / span * 255.0).clamp(0.0, 255.0) as usize;
+                let norm = (indices[p as usize] & 255) as usize;
                 if has_lut {
                     rgba[off] = lut.r[norm];
                     rgba[off + 1] = lut.g[norm];

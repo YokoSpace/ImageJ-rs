@@ -101,6 +101,128 @@ fn gray8_display_range_scaling() {
 }
 
 #[test]
+fn composite_first_plane_duplicate_matches_java() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let oracle = bridge.eval_macro(
+        "newImage(\"source\",\"8-bit color-mode\",1,1,2,1,1); setPixel(0,0,64); setMinAndMax(64,192); call(\"tools.oracle.UiProbe.duplicateCurrentFullStack\",\"\"); print(\"COPY_RGB=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); getMinAndMax(mn,mx); print(\"COPY_RANGE=\"+mn+\",\"+mx); Stack.setChannel(2); Stack.setChannel(1); print(\"MOVED_RGB=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); getMinAndMax(mn,mx); print(\"MOVED_RANGE=\"+mn+\",\"+mx);"
+    )
+    .unwrap();
+    let mut source = ImageDocument::new_hyperstack(
+        "source",
+        1,
+        1,
+        vec![PixelPlane::Gray8(vec![64]), PixelPlane::Gray8(vec![0])],
+        2,
+        1,
+        1,
+    )
+    .unwrap();
+    source.composite_display = Some(CompositeDisplay::new(
+        2,
+        source.display_range,
+        CompositeDisplayMode::Color,
+    ));
+    source.set_display_range(DisplayRange {
+        min: 64.0,
+        max: 192.0,
+    });
+    let mut copied = source.duplicate("copy".into(), true, None).unwrap();
+    for prefix in ["COPY", "MOVED"] {
+        if prefix == "MOVED" {
+            copied.set_position(2, 1, 1);
+            copied.set_position(1, 1, 1);
+        }
+        assert_eq!(
+            copied.display_range,
+            parse_oracle_display_range(&oracle.stdout, &format!("{prefix}_RANGE="))
+        );
+        let rgb_prefix = format!("{prefix}_RGB=");
+        let expected = oracle_line(&oracle.stdout, &rgb_prefix)
+            .strip_prefix(&rgb_prefix)
+            .unwrap();
+        assert_eq!(rendered_rgb(&copied), parse_rgb_triplets(expected));
+    }
+}
+
+#[test]
+fn composite_byte_zero_range_duplicate_matches_java() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (mode_name, mode) in [
+        ("color", CompositeDisplayMode::Color),
+        ("grayscale", CompositeDisplayMode::Grayscale),
+    ] {
+        for operation in ["", "Invert LUT", "Invert LUTs"] {
+            let macro_operation = if operation.is_empty() {
+                String::new()
+            } else {
+                format!("run(\"{operation}\");")
+            };
+            let oracle = bridge.eval_macro(&format!(
+                "newImage(\"source\",\"8-bit {mode_name}-mode\",1,1,2,1,1); Stack.setChannel(2); setMinAndMax(64,192); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); Stack.setChannel(1); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); setPixel(0,0,96); setMinAndMax(0,0); call(\"tools.oracle.UiProbe.duplicateCurrentFullStack\",\"\"); {macro_operation} for(i=0;i<2;i++){{if(i==1){{Stack.setChannel(2); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); Stack.setChannel(1);}} print(\"RGB\"+i+\"=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); print(\"RANGE\"+i+\"=\"+call(\"tools.oracle.UiProbe.processorDisplayRange\",\"\"));}} call(\"tools.oracle.UiProbe.applyBrightnessContrast\",\"\"); print(\"APPLIED=\"+getPixel(0,0));"
+            ))
+            .unwrap();
+            let mut source = ImageDocument::new_hyperstack(
+                "source",
+                1,
+                1,
+                vec![PixelPlane::Gray8(vec![96]), PixelPlane::Gray8(vec![0])],
+                2,
+                1,
+                1,
+            )
+            .unwrap();
+            source.composite_display = Some(CompositeDisplay::new(2, source.display_range, mode));
+            source.set_position(2, 1, 1);
+            source.set_display_range(DisplayRange {
+                min: 64.0,
+                max: 192.0,
+            });
+            source.set_position(1, 1, 1);
+            source.set_display_range(DisplayRange { min: 0.0, max: 0.0 });
+            let mut copied = source.duplicate("copy".into(), true, None).unwrap();
+            match operation {
+                "Invert LUT" => copied.invert_lut().unwrap(),
+                "Invert LUTs" => copied.invert_luts().unwrap(),
+                _ => {}
+            }
+            for index in 0..2 {
+                if index == 1 {
+                    copied.set_position(2, 1, 1);
+                    copied.set_position(1, 1, 1);
+                }
+                assert_eq!(
+                    copied.display_range,
+                    parse_oracle_display_range(&oracle.stdout, &format!("RANGE{index}=")),
+                    "{mode_name} {operation}"
+                );
+                let prefix = format!("RGB{index}=");
+                let expected = oracle_line(&oracle.stdout, &prefix)
+                    .strip_prefix(&prefix)
+                    .unwrap();
+                assert_eq!(
+                    rendered_rgb(&copied),
+                    parse_rgb_triplets(expected),
+                    "{mode_name} {operation} index={index} range={:?}",
+                    copied.display_range
+                );
+            }
+            let mut session = Session::new();
+            let id = session.insert_doc(copied);
+            session.dispatch(Command::ApplyDisplayLut).unwrap();
+            let PixelPlane::Gray8(pixels) = session.get_image(id).unwrap().plane() else {
+                panic!("expected Gray8");
+            };
+            assert_eq!(
+                oracle_line(&oracle.stdout, "APPLIED="),
+                format!("APPLIED={}", pixels[0])
+            );
+        }
+    }
+}
+
+#[test]
 fn invert_luts_byte_contrast_rendering_matches_java() {
     let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
     let oracle = bridge

@@ -110,8 +110,15 @@ impl ImageDocument {
             }
             None => (0, 0, width, height, None),
         };
-        let min = self.display_range.min as i32;
-        let max = self.display_range.max as i32;
+        // ContrastAdjuster.apply reads CompositeImage's LUT bounds.
+        let range = self
+            .composite_display
+            .as_ref()
+            .and_then(|composite| composite.channels.get((self.get_channel() - 1) as usize))
+            .map(|channel| channel.display_range)
+            .unwrap_or(self.display_range);
+        let min = range.min as i32;
+        let max = range.max as i32;
         let mut table = [0u8; 256];
         for (i, output) in table.iter_mut().enumerate() {
             let value = i as i32;

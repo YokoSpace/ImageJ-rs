@@ -1463,7 +1463,7 @@ fn lut_rgb(lut: &Lut256, index: u8) -> u32 {
 /// of an 8-bit image is baked into a copy of its LUT, indexed by pixel value.
 /// `max < min` is ignored by Java and leaves the base LUT in place. Values are
 /// opaque ARGB like every `ColorRgb` plane loaded from ImageJ.
-fn byte_display_rgb_table(lut: &Lut256, min: f64, max: f64) -> [u32; 256] {
+pub fn byte_display_rgb_table(lut: &Lut256, min: f64, max: f64) -> [u32; 256] {
     let mut table = [0u32; 256];
     let rounded_min = java_round_to_i32(min);
     for (i, entry) in table.iter_mut().enumerate() {
@@ -2094,8 +2094,10 @@ impl ImageDocument {
 
     pub fn rendering_display_range(&self) -> DisplayRange {
         if self.byte_lut_unscaled
-            && self.composite_display.is_none()
-            && matches!(self.plane(), PixelPlane::Gray8(_) | PixelPlane::Color256 { .. })
+            && matches!(
+                self.plane(),
+                PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }
+            )
         {
             DisplayRange {
                 min: 0.0,
@@ -2140,12 +2142,10 @@ impl ImageDocument {
         }
     }
 
-    fn sync_composite_display_range(&mut self) {
+    fn sync_composite_display_range(&mut self, channel_changed: bool) {
         let channel_index = (self.get_channel() - 1) as usize;
-        let Some((mode, display_range, cached_range)) = self
-            .composite_display
-            .as_ref()
-            .and_then(|composite| {
+        let Some((mode, display_range, cached_range)) =
+            self.composite_display.as_ref().and_then(|composite| {
                 composite.channels.get(channel_index).map(|channel| {
                     (
                         composite.mode,
@@ -2159,8 +2159,10 @@ impl ImageDocument {
         };
         if display_range.min != 0.0 || display_range.max != 0.0 {
             self.display_range = display_range;
+            self.byte_lut_unscaled = false;
         } else if mode == CompositeDisplayMode::Composite {
-            let processor_range = cached_range.unwrap_or_else(|| self.first_stack_processor_range());
+            let processor_range =
+                cached_range.unwrap_or_else(|| self.first_stack_processor_range());
             self.display_range = processor_range;
             if cached_range.is_none() {
                 if let Some(channel) = self
@@ -2171,6 +2173,11 @@ impl ImageDocument {
                     channel.processor_range = Some(processor_range);
                 }
             }
+        } else if mode == CompositeDisplayMode::Color && channel_changed {
+            self.byte_lut_unscaled = matches!(
+                self.plane(),
+                PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }
+            );
         }
     }
 
@@ -2193,6 +2200,7 @@ impl ImageDocument {
         t = t.min(self.n_frames);
         let index = self.get_stack_index(c as i32, z as i32, t as i32);
         let changed = index != self.current_slice;
+        let channel_changed = c != self.get_channel();
         self.remember_current_composite_processor_range();
         self.current_slice = index;
         self.position = [c, z, t];
@@ -2201,7 +2209,7 @@ impl ImageDocument {
             // ip.setSnapshotPixels(null) (ImagePlus.java 1997-1999).
             self.clear_snapshot();
         }
-        self.sync_composite_display_range();
+        self.sync_composite_display_range(channel_changed);
     }
 
     /// ImagePlus.setPosition(int n) (original_imagej/ij/ImagePlus.java lines
@@ -2227,8 +2235,9 @@ impl ImageDocument {
             return Ok(());
         }
         self.remember_current_composite_processor_range();
+        let previous_channel = self.get_channel();
         self.set_current_slice(index as u32);
-        self.sync_composite_display_range();
+        self.sync_composite_display_range(previous_channel != self.get_channel());
         // ImagePlus.setSlice calls ip.setSnapshotPixels(null) when it switches
         // processors, so Undo no longer has a snapshot (ImagePlus.java
         // 1997-1999).
@@ -2656,10 +2665,7 @@ impl ImageDocument {
             if n_channels == self.n_channels && (n_channels > 1 || full_stack_duplicate) {
                 let mut copied_composite = composite.clone();
                 let inherited_processor_range = match self.plane() {
-                    PixelPlane::Gray8(_) | PixelPlane::Color256 { .. } => DisplayRange {
-                        min: 0.0,
-                        max: 255.0,
-                    },
+                    PixelPlane::Gray8(_) | PixelPlane::Color256 { .. } => self.display_range,
                     PixelPlane::Gray16(_) | PixelPlane::Gray32(_)
                         if self.display_range.min == 0.0 && self.display_range.max == 0.0 =>
                     {
@@ -2669,9 +2675,14 @@ impl ImageDocument {
                     PixelPlane::ColorRgb(_) => self.display_range,
                 };
                 doc.display_range = inherited_processor_range;
-                let processor_range =
-                    (copied_composite.mode == CompositeDisplayMode::Composite)
-                        .then_some(inherited_processor_range);
+                doc.byte_lut_unscaled = matches!(
+                    self.plane(),
+                    PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }
+                ) && (copied_composite.mode == CompositeDisplayMode::Color
+                    || (copied_composite.mode == CompositeDisplayMode::Grayscale
+                        && full_stack_duplicate));
+                let processor_range = (copied_composite.mode == CompositeDisplayMode::Composite)
+                    .then_some(inherited_processor_range);
                 for channel in &mut copied_composite.channels {
                     channel.processor_range = processor_range;
                 }
@@ -3117,7 +3128,7 @@ impl ImageDocument {
             };
             self.display_range = gray16_display_range(pixels);
             if composite_ranges.is_some() {
-                self.sync_composite_display_range();
+                self.sync_composite_display_range(true);
             }
         }
         Ok(())
@@ -3493,7 +3504,7 @@ impl ImageDocument {
         }
         if self.composite_display.is_some() {
             let channel_index = (self.get_channel() - 1) as usize;
-            let (grayscale, lut) = {
+            let (grayscale, lut, unscaled) = {
                 let composite = self.composite_display.as_mut().unwrap();
                 let grayscale = composite.mode == CompositeDisplayMode::Grayscale;
                 let Some(channel) = composite.channels.get_mut(channel_index) else {
@@ -3502,8 +3513,17 @@ impl ImageDocument {
                     ));
                 };
                 channel.lut = channel.lut.inverted();
-                (grayscale, channel.lut.clone())
+                (
+                    grayscale,
+                    channel.lut.clone(),
+                    channel.display_range.min == 0.0 && channel.display_range.max == 0.0,
+                )
             };
+            self.byte_lut_unscaled = unscaled
+                && matches!(
+                    self.plane(),
+                    PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }
+                );
             if grayscale {
                 self.display_lut = Some(lut);
             }
@@ -3542,14 +3562,26 @@ impl ImageDocument {
             PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }
         );
 
-        let grayscale_processor_lut = if let Some(composite) = &mut self.composite_display {
-            for channel in &mut composite.channels {
+        if let Some((mode, channels)) = self
+            .composite_display
+            .as_ref()
+            .map(|composite| (composite.mode, composite.channels.len()))
+        {
+            for channel_index in 0..channels {
+                self.set_position(
+                    channel_index as i32 + 1,
+                    self.get_slice() as i32,
+                    self.get_frame() as i32,
+                );
+                let composite = self.composite_display.as_mut().unwrap();
+                let channel = &mut composite.channels[channel_index];
                 channel.lut = channel.lut.complement_hue_rotated();
-            }
-            if composite.mode == CompositeDisplayMode::Grayscale {
-                composite.channels.last().map(|channel| channel.lut.clone())
-            } else {
-                None
+                self.byte_lut_unscaled = byte_plane
+                    && channel.display_range.min == 0.0
+                    && channel.display_range.max == 0.0;
+                if mode == CompositeDisplayMode::Grayscale {
+                    self.display_lut = Some(channel.lut.clone());
+                }
             }
         } else {
             for _ in 0..self.n_channels.max(1) {
@@ -3568,13 +3600,9 @@ impl ImageDocument {
                     }
                 }
             }
-            None
-        };
-        if let Some(lut) = grayscale_processor_lut {
-            self.display_lut = Some(lut);
+            self.byte_lut_unscaled = byte_plane;
         }
 
-        self.byte_lut_unscaled = self.composite_display.is_none() && byte_plane;
         if self.n_channels > 1 {
             self.clear_snapshot();
         }
