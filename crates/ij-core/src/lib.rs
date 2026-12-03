@@ -160,6 +160,8 @@ pub enum CompositeDisplayMode {
 pub struct CompositeChannelDisplay {
     pub lut: Lut256,
     pub display_range: DisplayRange,
+    #[serde(default)]
+    pub processor_range: Option<DisplayRange>,
 }
 
 /// CompositeImage's per-channel LUT array. Presence of this value means the
@@ -197,7 +199,11 @@ impl CompositeDisplay {
                     g: (0..=255u32).map(|i| (i * u32::from(green) / 255) as u8).collect(),
                     b: (0..=255u32).map(|i| (i * u32::from(blue) / 255) as u8).collect(),
                 };
-                CompositeChannelDisplay { lut, display_range }
+                CompositeChannelDisplay {
+                    lut,
+                    display_range,
+                    processor_range: None,
+                }
             })
             .collect();
         // CompositeImage corrects an impossible composite-mode request to
@@ -2053,12 +2059,30 @@ impl ImageDocument {
     /// and the current channel LUT range (CompositeImage.java 678-686).
     pub fn set_display_range(&mut self, range: DisplayRange) {
         self.byte_lut_unscaled = false;
-        self.display_range = range;
+        let composite_mode = self
+            .composite_display
+            .as_ref()
+            .map(|composite| composite.mode);
+        let processor_range = if composite_mode == Some(CompositeDisplayMode::Composite)
+            && range.min == 0.0
+            && range.max == 0.0
+        {
+            Some(match self.plane() {
+                PixelPlane::Gray8(_) => DisplayRange { min: 0.0, max: 0.0 },
+                PixelPlane::Gray16(pixels) => gray16_display_range(pixels),
+                PixelPlane::Gray32(pixels) => float_processor_range(pixels),
+                _ => self.display_range,
+            })
+        } else {
+            None
+        };
+        self.display_range = processor_range.unwrap_or(range);
         let current = self.get_channel();
         if let Some(composite) = &mut self.composite_display {
             let channel = current.min(composite.channels.len() as u32).max(1);
             if let Some(channel) = composite.channels.get_mut((channel - 1) as usize) {
                 channel.display_range = range;
+                channel.processor_range = processor_range;
             }
         }
     }
@@ -2077,12 +2101,69 @@ impl ImageDocument {
         }
     }
 
+    fn first_stack_processor_range(&self) -> DisplayRange {
+        match self.slices.first() {
+            Some(PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }) => DisplayRange {
+                min: 0.0,
+                max: 255.0,
+            },
+            Some(PixelPlane::Gray16(pixels)) => gray16_display_range(pixels),
+            Some(PixelPlane::Gray32(pixels)) => float_processor_range(pixels),
+            Some(PixelPlane::ColorRgb(_)) | None => self.display_range,
+        }
+    }
+
+    fn clear_composite_processor_ranges(&mut self) {
+        if let Some(composite) = &mut self.composite_display {
+            for channel in &mut composite.channels {
+                channel.processor_range = None;
+            }
+        }
+    }
+
+    fn remember_current_composite_processor_range(&mut self) {
+        let display_range = self.display_range;
+        let channel_index = (self.get_channel() - 1) as usize;
+        if let Some(composite) = &mut self.composite_display {
+            if composite.mode == CompositeDisplayMode::Composite {
+                if let Some(channel) = composite.channels.get_mut(channel_index) {
+                    if channel.display_range.min == 0.0 && channel.display_range.max == 0.0 {
+                        channel.processor_range = Some(display_range);
+                    }
+                }
+            }
+        }
+    }
+
     fn sync_composite_display_range(&mut self) {
-        if let Some(composite) = &self.composite_display {
-            let channel = self.get_channel().min(composite.channels.len() as u32).max(1);
-            if let Some(channel) = composite.channels.get((channel - 1) as usize) {
-                if channel.display_range.min != 0.0 || channel.display_range.max != 0.0 {
-                    self.display_range = channel.display_range;
+        let channel_index = (self.get_channel() - 1) as usize;
+        let Some((mode, display_range, cached_range)) = self
+            .composite_display
+            .as_ref()
+            .and_then(|composite| {
+                composite.channels.get(channel_index).map(|channel| {
+                    (
+                        composite.mode,
+                        channel.display_range,
+                        channel.processor_range,
+                    )
+                })
+            })
+        else {
+            return;
+        };
+        if display_range.min != 0.0 || display_range.max != 0.0 {
+            self.display_range = display_range;
+        } else if mode == CompositeDisplayMode::Composite {
+            let processor_range = cached_range.unwrap_or_else(|| self.first_stack_processor_range());
+            self.display_range = processor_range;
+            if cached_range.is_none() {
+                if let Some(channel) = self
+                    .composite_display
+                    .as_mut()
+                    .and_then(|composite| composite.channels.get_mut(channel_index))
+                {
+                    channel.processor_range = Some(processor_range);
                 }
             }
         }
@@ -2107,6 +2188,9 @@ impl ImageDocument {
         t = t.min(self.n_frames);
         let index = self.get_stack_index(c as i32, z as i32, t as i32);
         let changed = index != self.current_slice;
+        if changed {
+            self.remember_current_composite_processor_range();
+        }
         self.current_slice = index;
         self.position = [c, z, t];
         if changed {
@@ -2139,6 +2223,7 @@ impl ImageDocument {
         if self.current_slice as i32 == index {
             return Ok(());
         }
+        self.remember_current_composite_processor_range();
         self.set_current_slice(index as u32);
         self.sync_composite_display_range();
         // ImagePlus.setSlice calls ip.setSnapshotPixels(null) when it switches
@@ -2566,7 +2651,14 @@ impl ImageDocument {
         doc.composite_projection = self.composite_projection;
         if let Some(composite) = &self.composite_display {
             if n_channels == self.n_channels && (n_channels > 1 || full_stack_duplicate) {
-                doc.composite_display = Some(composite.clone());
+                let mut copied_composite = composite.clone();
+                for channel in &mut copied_composite.channels {
+                    channel.processor_range = None;
+                }
+                if copied_composite.mode == CompositeDisplayMode::Composite {
+                    doc.display_range = doc.first_stack_processor_range();
+                }
+                doc.composite_display = Some(copied_composite);
             } else if n_channels == 1 {
                 let channel = self.get_channel().min(composite.channels.len() as u32).max(1);
                 if let Some(channel) = composite.channels.get((channel - 1) as usize) {
@@ -2663,6 +2755,7 @@ impl ImageDocument {
         };
         self.slices[0] = converted;
         if new_processor {
+            self.clear_composite_processor_ranges();
             self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
             self.byte_lut_unscaled = false;
             self.snapshot_display_range = Some(self.display_range);
@@ -2784,6 +2877,7 @@ impl ImageDocument {
                 }
             })
             .collect();
+        self.clear_composite_processor_ranges();
         let converted_range = DisplayRange {
             min: 0.0,
             max: 255.0,
@@ -2870,6 +2964,7 @@ impl ImageDocument {
         self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
         self.byte_lut_unscaled = false;
         self.slices[0] = converted;
+        self.clear_composite_processor_ranges();
         // `imp.setProcessor` installs a fresh ShortProcessor whose range is
         // computed lazily from the new pixels (ShortProcessor.java 70-87), so
         // any custom display range is replaced by the data range.
@@ -2979,6 +3074,7 @@ impl ImageDocument {
                 }
             })
             .collect();
+        self.clear_composite_processor_ranges();
         if source_is_32 {
             // StackConverter.java 178-179 resets the display range.
             let converted_range = DisplayRange {
@@ -3050,6 +3146,7 @@ impl ImageDocument {
         self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
         self.byte_lut_unscaled = false;
         self.slices[0] = converted;
+        self.clear_composite_processor_ranges();
         // ImageConverter.java 188 restores the original display range via
         // IJ.setMinAndMax(imp, min, max).
         self.snapshot_display_range = Some(self.display_range);
@@ -3100,6 +3197,7 @@ impl ImageDocument {
                 }
             })
             .collect();
+        self.clear_composite_processor_ranges();
         // ImageConverter.java 181 restores the source range via
         // IJ.setMinAndMax(imp, min, max), subject to processor rounding.
         self.display_range = range_after_float_conversion(

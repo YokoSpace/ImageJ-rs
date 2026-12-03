@@ -26949,6 +26949,61 @@ fn parity_single_channel_composite_short_conversion_survives_z_navigation() {
     }
 }
 
+#[test]
+fn parity_composite_zero_range_fill_survives_channel_round_trips() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (mode_name, mode) in [("composite",CompositeDisplayMode::Composite),("color",CompositeDisplayMode::Color),("grayscale",CompositeDisplayMode::Grayscale)] {
+        for maximum in [0,100] {
+            let oracle = bridge.eval_macro(&format!(
+                "newImage(\"ranges\",\"16-bit {mode_name}-mode\",2,1,2,1,1); Stack.setChannel(1); setPixel(0,0,0); setPixel(1,0,{maximum}); setMinAndMax(0,0); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); Stack.setChannel(2); setMinAndMax(50,150); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); Stack.setChannel(1); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); makeRectangle(0,0,2,1); setForegroundColor(128,128,128); run(\"Fill\",\"slice\"); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); print(\"FIRST=\"+getPixel(0,0)); Stack.setChannel(2); Stack.setChannel(1); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); setForegroundColor(255,255,255); run(\"Fill\",\"slice\"); print(\"SECOND=\"+getPixel(0,0));"
+            )).unwrap();
+            let mut source = ImageDocument::new_hyperstack("ranges",2,1,vec![PixelPlane::Gray16(vec![0,maximum]),PixelPlane::Gray16(vec![0,0])],2,1,1).unwrap();
+            source.composite_display = Some(CompositeDisplay::new(2,source.display_range,mode));
+            source.set_display_range(DisplayRange {min:0.0,max:0.0});
+            source.set_position(2,1,1);
+            source.set_display_range(DisplayRange {min:50.0,max:150.0});
+            source.set_position(1,1,1);
+            let mut session = Session::new();
+            let id = session.insert_doc(source);
+            session.dispatch(Command::MakeRectRoi {x:0,y:0,width:2,height:1}).unwrap();
+            for (prefix,color) in [("FIRST=",[128,128,128]),("SECOND=",[255,255,255])] {
+                if prefix=="SECOND=" {
+                    let doc = session.get_image_mut(id).unwrap();
+                    doc.set_position(2,1,1);
+                    doc.set_position(1,1,1);
+                }
+                session.dispatch(Command::SetForegroundColor {color}).unwrap();
+                session.dispatch(Command::Fill).unwrap();
+                let PixelPlane::Gray16(pixels) = session.get_image(id).unwrap().plane() else {panic!("expected Gray16");};
+                assert_eq!(oracle_line(&oracle.stdout,prefix),format!("{prefix}{}",pixels[0]),"{mode_name}, max={maximum}");
+            }
+        }
+    }
+}
+
+#[test]
+fn parity_composite_apply_lut_retains_range_after_navigation_and_duplicate() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let oracle = bridge.eval_macro(
+        "newImage(\"apply\",\"8-bit color-mode\",1,1,2,1,1); Stack.setChannel(2); setPixel(0,0,96); setMinAndMax(64,192); call(\"tools.oracle.UiProbe.applyBrightnessContrast\",\"\"); Stack.setChannel(1); Stack.setChannel(2); getMinAndMax(mn,mx); print(\"MOVED=\"+mn+\",\"+mx+\",\"+getPixel(0,0)); call(\"tools.oracle.UiProbe.duplicateCurrentFullStack\",\"\"); getMinAndMax(mn,mx); print(\"COPY=\"+mn+\",\"+mx+\",\"+getPixel(0,0));"
+    ).unwrap();
+    let mut source = ImageDocument::new_hyperstack("apply",1,1,vec![PixelPlane::Gray8(vec![0]),PixelPlane::Gray8(vec![96])],2,1,1).unwrap();
+    source.composite_display = Some(CompositeDisplay::new(2,source.display_range,CompositeDisplayMode::Color));
+    source.set_position(2,1,1);
+    source.set_display_range(DisplayRange {min:64.0,max:192.0});
+    let mut session = Session::new();
+    let id = session.insert_doc(source);
+    session.dispatch(Command::ApplyDisplayLut).unwrap();
+    let moved = session.get_image_mut(id).unwrap();
+    moved.set_position(1,1,1);
+    moved.set_position(2,1,1);
+    let copied = moved.duplicate("copy".into(),true,None).unwrap();
+    for (prefix,doc) in [("MOVED=",&*moved),("COPY=",&copied)] {
+        let PixelPlane::Gray8(pixels) = doc.plane() else {panic!("expected Gray8");};
+        assert_eq!(oracle_line(&oracle.stdout,prefix),format!("{prefix}{},{},{}",doc.display_range.min,doc.display_range.max,pixels[0]));
+    }
+}
+
 fn composite_test_doc(mode: CompositeDisplayMode) -> ImageDocument {
     let mut doc = ImageDocument::new_hyperstack(
         "composite-dupe.tif",

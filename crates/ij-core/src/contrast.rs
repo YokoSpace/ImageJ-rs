@@ -137,10 +137,10 @@ impl ImageDocument {
                 pixels[index] = table[pixels[index] as usize];
             }
         }
-        self.display_range = DisplayRange {
+        self.set_display_range(DisplayRange {
             min: 0.0,
             max: 255.0,
-        };
+        });
         Ok(())
     }
 }

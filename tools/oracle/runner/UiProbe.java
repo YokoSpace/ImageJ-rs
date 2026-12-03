@@ -178,6 +178,26 @@ public final class UiProbe {
         return processor.getMin() + "," + processor.getMax();
     }
 
+    public static String refreshImage(String unused) {
+        currentImage().updateImage();
+        return "";
+    }
+
+    public static String applyBrightnessContrast(String unused) throws Exception {
+        ij.plugin.frame.ContrastAdjuster adjuster = new ij.plugin.frame.ContrastAdjuster();
+        try {
+            adjuster.run("");
+            Method apply = ij.plugin.frame.ContrastAdjuster.class.getDeclaredMethod(
+                "apply", ImagePlus.class, ImageProcessor.class);
+            apply.setAccessible(true);
+            ImagePlus imp = currentImage();
+            apply.invoke(adjuster, imp, imp.getProcessor());
+            return imp.getDisplayRangeMin() + "," + imp.getDisplayRangeMax();
+        } finally {
+            adjuster.close();
+        }
+    }
+
     public static String renderedRgb(String unused) {
         BufferedImage rendered = currentImage().getProcessor().getBufferedImage();
         StringBuilder result = new StringBuilder();
