@@ -2541,9 +2541,7 @@ impl ImageDocument {
         }
         doc.roi = relocated_roi;
         doc.threshold = None;
-        if current_slice != 1 {
-            doc.set_slice(current_slice as i32)?;
-        }
+        doc.set_position_from_index(current_slice as i32)?;
         Ok(doc)
     }
 

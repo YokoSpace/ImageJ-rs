@@ -26794,6 +26794,117 @@ fn duplicate_color_mode_after_display_range_change_preserves_channel_range() {
 }
 
 #[test]
+fn parity_duplicate_composite_stack_preserves_position_and_lut_target() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+
+    for (mode_name, mode) in [
+        ("color-mode", CompositeDisplayMode::Color),
+        ("composite-mode", CompositeDisplayMode::Composite),
+    ] {
+        let oracle = bridge
+            .eval_macro(&format!(
+                r#"newImage("comp","8-bit {mode_name}",1,1,2,2,1);
+                   Stack.setPosition(2,2,1); setMinAndMax(10,100);
+                   run("Duplicate...", "duplicate");
+                   getDimensions(w,h,c,z,t); Stack.getPosition(pc,pz,pt); getMinAndMax(mn,mx);
+                   print("DUP="+w+","+h+","+c+","+z+","+t+","+pc+","+pz+","+pt+","+getSliceNumber()+","+mn+","+mx);
+                   setMinAndMax(10,100); getMinAndMax(mn,mx); print("RANGE="+mn+","+mx);
+                   getLut(r,g,b); print("LUT_BEFORE="+r[0]+","+g[0]+","+b[0]+";"+r[255]+","+g[255]+","+b[255]);
+                   run("Invert LUT"); getLut(r,g,b);
+                   print("LUT_AFTER="+r[0]+","+g[0]+","+b[0]+";"+r[255]+","+g[255]+","+b[255]);"#
+            ))
+            .unwrap();
+        assert_eq!(
+            oracle_line(&oracle.stdout, "DUP="),
+            "DUP=1,1,2,2,1,2,2,1,4,10,100"
+        );
+        assert_eq!(oracle_line(&oracle.stdout, "RANGE="), "RANGE=10,100");
+        assert_eq!(
+            oracle_line(&oracle.stdout, "LUT_BEFORE="),
+            "LUT_BEFORE=0,0,0;0,255,0"
+        );
+        assert_eq!(
+            oracle_line(&oracle.stdout, "LUT_AFTER="),
+            "LUT_AFTER=0,255,0;0,0,0"
+        );
+
+        let source = composite_test_doc(mode);
+        let source_channel_one_range = source
+            .composite_display
+            .as_ref()
+            .unwrap()
+            .channels[0]
+            .display_range;
+        let source_channel_one_lut = source
+            .composite_display
+            .as_ref()
+            .unwrap()
+            .channels[0]
+            .lut
+            .clone();
+        let mut session = Session::new();
+        session.insert_doc(source.clone());
+        session
+            .dispatch(Command::SetDisplayRange {
+                min: 10.0,
+                max: 100.0,
+            })
+            .unwrap();
+        let CommandOutcome::ImageOpened(duplicate_id) = session
+            .dispatch(Command::Duplicate {
+                title: Some(format!("duplicate-{mode_name}")),
+                duplicate_stack: true,
+                first_slice: None,
+                last_slice: None,
+            })
+            .unwrap()
+        else {
+            panic!("Duplicate must open an image")
+        };
+
+        let duplicate = session.get_image(duplicate_id).unwrap();
+        assert_eq!(duplicate.get_dimensions().to_vec(), vec![1, 1, 2, 2, 1]);
+        assert_eq!(duplicate.slices, source.slices);
+        assert_eq!(duplicate.current_slice, 4);
+        assert_eq!(duplicate.position, [2, 2, 1]);
+        assert_eq!(duplicate.get_channel(), 2);
+        assert_eq!(duplicate.get_slice(), 2);
+        assert_eq!(duplicate.display_range, DisplayRange { min: 10.0, max: 100.0 });
+        let composite = duplicate.composite_display.as_ref().unwrap();
+        assert_eq!(composite.channels[0].display_range, source_channel_one_range);
+        assert_eq!(
+            composite.channels[1].display_range,
+            DisplayRange { min: 10.0, max: 100.0 }
+        );
+
+        session
+            .dispatch(Command::SetDisplayRange {
+                min: 10.0,
+                max: 100.0,
+            })
+            .unwrap();
+        let duplicate = session.get_image(duplicate_id).unwrap();
+        let composite = duplicate.composite_display.as_ref().unwrap();
+        assert_eq!(composite.channels[0].display_range, source_channel_one_range);
+        assert_eq!(
+            composite.channels[1].display_range,
+            DisplayRange { min: 10.0, max: 100.0 }
+        );
+
+        session.dispatch(Command::InvertLut).unwrap();
+        let duplicate = session.get_image(duplicate_id).unwrap();
+        let composite = duplicate.composite_display.as_ref().unwrap();
+        assert_eq!(composite.channels[0].lut, source_channel_one_lut);
+        assert_eq!(composite.channels[1].lut.r[0], 0);
+        assert_eq!(composite.channels[1].lut.r[255], 0);
+        assert_eq!(composite.channels[1].lut.g[0], 255);
+        assert_eq!(composite.channels[1].lut.g[255], 0);
+        assert_eq!(composite.channels[1].lut.b[0], 0);
+        assert_eq!(composite.channels[1].lut.b[255], 0);
+    }
+}
+
+#[test]
 fn composite_mode_above_eight_channels_becomes_color_and_duplicate_is_single_channel() {
     let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
     let oracle = bridge
