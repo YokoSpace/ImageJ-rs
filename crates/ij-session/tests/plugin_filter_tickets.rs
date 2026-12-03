@@ -65,6 +65,7 @@ fn fake_run(request: &PluginFilterRequest, invert: bool) -> PluginFilterRun {
     }
     image.snapshot = None;
     image.snapshot_byte_lut_unscaled = None;
+    image.snapshot_lut = None;
     PluginFilterRun {
         image,
         class_name: request.class_name.clone(),
@@ -87,6 +88,7 @@ fn fake_run_from_image(image: &ImageDocument) -> PluginFilterRun {
     }
     image.snapshot = None;
     image.snapshot_byte_lut_unscaled = None;
+    image.snapshot_lut = None;
     PluginFilterRun {
         image,
         class_name: "fixtures.RectInvertFilter".into(),

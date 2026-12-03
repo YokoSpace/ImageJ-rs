@@ -39,6 +39,13 @@ fn click_mod(ctx: &Context, app: &mut ImageJApp, image_id: ImageId, x: f32, y: f
     }]);
 }
 
+fn oracle_line<'a>(stdout: &'a str, prefix: &str) -> &'a str {
+    stdout
+        .lines()
+        .find(|line| line.starts_with(prefix))
+        .unwrap_or_else(|| panic!("missing oracle line {prefix:?} in:\n{stdout}"))
+}
+
 #[test]
 fn every_enabled_tool_renders_headlessly() {
     for &tool in Tool::ALL {
@@ -158,6 +165,148 @@ fn grayscale_composite_render_and_dropper_match_java() {
             assert_eq!(rgb, expected);
             click(&ctx, &mut app, id, 0.0, 0.0);
             assert_eq!(app.session.foreground_color, &expected[..3]);
+        }
+    }
+}
+
+#[test]
+fn dropper_samples_java_base_lut() {
+    use ij_bridge::JavaOracleBridge;
+    use ij_core::{DisplayRange, ImageDocument, PixelPlane};
+
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let bridge =
+        JavaOracleBridge::locate_from_repo_root(root.parent().unwrap().parent().unwrap()).unwrap();
+    let cases = [
+        (
+            "gray16",
+            "16-bit black",
+            128,
+            PixelPlane::Gray16(vec![128]),
+            Some(DisplayRange {
+                min: 0.0,
+                max: 256.0,
+            }),
+        ),
+        (
+            "gray8",
+            "8-bit black",
+            96,
+            PixelPlane::Gray8(vec![96]),
+            Some(DisplayRange {
+                min: 64.0,
+                max: 192.0,
+            }),
+        ),
+        (
+            "gray32",
+            "32-bit black",
+            128,
+            PixelPlane::Gray32(vec![128.0]),
+            Some(DisplayRange {
+                min: 0.0,
+                max: 256.0,
+            }),
+        ),
+        (
+            "rgb",
+            "RGB black",
+            4_227_264,
+            PixelPlane::ColorRgb(vec![0x0040_80c0]),
+            None,
+        ),
+    ];
+    let ctx = Context::default();
+
+    for (name, type_name, value, plane, range) in cases {
+        let range_setup = range
+            .map(|range| format!("setMinAndMax({},{});", range.min, range.max))
+            .unwrap_or_default();
+        let oracle = bridge
+            .eval_macro(&format!(
+                "newImage(\"dropper\",\"{type_name}\",1,1,1); setPixel(0,0,{value}); {range_setup} print(\"DISPLAY=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); print(\"PICK=\"+call(\"tools.oracle.UiProbe.foregroundColorAt\",\"0\"));"
+            ))
+            .unwrap();
+        let expected_display = oracle_line(&oracle.stdout, "DISPLAY=")
+            .strip_prefix("DISPLAY=")
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .split(',')
+            .map(|channel| channel.parse::<u8>().unwrap())
+            .collect::<Vec<_>>();
+        let expected_pick = oracle_line(&oracle.stdout, "PICK=")
+            .strip_prefix("PICK=")
+            .unwrap()
+            .split(',')
+            .map(|channel| channel.parse::<u8>().unwrap())
+            .collect::<Vec<_>>();
+        let mut doc = ImageDocument::new(name, 1, 1, plane).unwrap();
+        if let Some(range) = range {
+            doc.set_display_range(range);
+        }
+        let rgba = ij_app::pixel_render::plane_to_rgba_with_lut(
+            doc.plane(),
+            doc.width,
+            doc.height,
+            doc.rendering_display_range(),
+            doc.threshold,
+            doc.current_display_lut(),
+        );
+        let rust_display = &rgba[..3];
+        let mut app = ImageJApp::new();
+        let id = app.session.insert_doc(doc);
+        app.active_tool = Tool::Dropper;
+        click(&ctx, &mut app, id, 0.0, 0.0);
+        assert_eq!(
+            &app.session.foreground_color[..],
+            expected_pick.as_slice(),
+            "{name} foreground",
+        );
+        match name {
+            "gray16" => {
+                assert_eq!(
+                    expected_display.as_slice(),
+                    &[128, 128, 128],
+                    "Gray16 Java display",
+                );
+                assert_eq!(rust_display, &[128, 128, 128], "Gray16 Rust display");
+                assert_eq!(
+                    expected_pick.as_slice(),
+                    &[127, 127, 127],
+                    "Gray16 base LUT",
+                );
+            }
+            "gray8" => {
+                assert_eq!(
+                    expected_display.as_slice(),
+                    &[64, 64, 64],
+                    "Gray8 Java display",
+                );
+                assert_eq!(rust_display, &[64, 64, 64], "Gray8 Rust display");
+                assert_eq!(
+                    expected_pick.as_slice(),
+                    &[96, 96, 96],
+                    "Gray8 base LUT",
+                );
+            }
+            "gray32" => {
+                assert_eq!(
+                    expected_pick.as_slice(),
+                    &[127, 127, 127],
+                    "Gray32 base LUT",
+                );
+            }
+            "rgb" => {
+                assert_eq!(
+                    expected_pick.as_slice(),
+                    &[64, 128, 192],
+                    "RGB components",
+                );
+                assert_eq!(rust_display, &[64, 128, 192], "RGB display");
+            }
+            _ => unreachable!(),
         }
     }
 }

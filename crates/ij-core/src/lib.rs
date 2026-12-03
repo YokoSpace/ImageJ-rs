@@ -423,6 +423,12 @@ pub struct DisplayRange {
     pub max: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DisplayLutSnapshot {
+    pub display_lut: Option<Lut256>,
+    pub byte_lut_range: Option<DisplayRange>,
+}
+
 impl Default for DisplayRange {
     fn default() -> Self {
         Self {
@@ -1323,14 +1329,14 @@ pub fn java_round_to_i32(value: f64) -> i32 {
 }
 
 /// TypeConverter.convertShortToByte (TypeConverter.java 49-63) with scaling.
-pub fn short_to_byte(pixel: u16, min: i32, scale: f64) -> u8 {
+pub fn short_to_byte(pixel: u16, min: i32, scale: f64, max_value: u8) -> u8 {
     let mut value = i32::from(pixel).wrapping_sub(min);
     if value < 0 {
         value = 0;
     }
     let scaled = (f64::from(value) * scale + 0.5) as i32;
-    if scaled > 255 {
-        255
+    if scaled > i32::from(max_value) {
+        max_value
     } else {
         // Java casts to byte, which wraps negative results.
         scaled as u8
@@ -1523,7 +1529,7 @@ pub(crate) fn plane_to_displayed_rgb(
                 pixels
                     .iter()
                     .map(|&px| {
-                        let byte = short_to_byte(px, min, scale);
+                        let byte = short_to_byte(px, min, scale, 255);
                         display_lut.map_or_else(|| gray(byte), |lut| 0xff00_0000 | lut_rgb(lut, byte))
                     })
                     .collect(),
@@ -1664,6 +1670,9 @@ pub struct ImageDocument {
     pub display_range: DisplayRange,
     #[serde(default)]
     pub byte_lut_unscaled: bool,
+    /// ByteProcessor's LUT scaling arguments may differ from its rounded bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_lut_range: Option<DisplayRange>,
     /// Display LUT for grayscale planes. `None` is ImageJ's default ascending
     /// grayscale LUT; indexed-color planes carry their LUT in `PixelPlane`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1693,6 +1702,8 @@ pub struct ImageDocument {
     pub snapshot_display_range: Option<DisplayRange>,
     #[serde(default)]
     pub snapshot_byte_lut_unscaled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_lut: Option<DisplayLutSnapshot>,
 }
 
 impl ImageDocument {
@@ -1754,6 +1765,7 @@ impl ImageDocument {
             position: [1, 1, 1],
             display_range,
             byte_lut_unscaled: false,
+            byte_lut_range: None,
             display_lut: None,
             composite_projection: None,
             composite_display: None,
@@ -1764,6 +1776,7 @@ impl ImageDocument {
             snapshot_dimensions: None,
             snapshot_display_range: None,
             snapshot_byte_lut_unscaled: None,
+            snapshot_lut: None,
         })
     }
 
@@ -2059,6 +2072,7 @@ impl ImageDocument {
     /// and the current channel LUT range (CompositeImage.java 678-686).
     pub fn set_display_range(&mut self, range: DisplayRange) {
         self.byte_lut_unscaled = false;
+        self.byte_lut_range = None;
         let composite_mode = self
             .composite_display
             .as_ref()
@@ -2103,6 +2117,8 @@ impl ImageDocument {
                 min: 0.0,
                 max: 255.0,
             }
+        } else if matches!(self.plane(), PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }) {
+            self.byte_lut_range.unwrap_or(self.display_range)
         } else {
             self.display_range
         }
@@ -2157,6 +2173,7 @@ impl ImageDocument {
         else {
             return;
         };
+        self.byte_lut_range = None;
         if display_range.min != 0.0 || display_range.max != 0.0 {
             self.display_range = display_range;
             self.byte_lut_unscaled = false;
@@ -2449,6 +2466,7 @@ impl ImageDocument {
             .iter()
             .map(|plane| crop_plane(plane, source_width, x, y, width, height))
             .collect();
+        self.byte_lut_range = None;
         self.width = width;
         self.height = height;
 
@@ -2739,7 +2757,7 @@ impl ImageDocument {
                     PixelPlane::Gray8(
                         pixels
                             .iter()
-                            .map(|&px| short_to_byte(px, min, scale))
+                            .map(|&px| short_to_byte(px, min, scale, 255))
                             .collect(),
                     ),
                     true,
@@ -2789,7 +2807,12 @@ impl ImageDocument {
         if new_processor {
             self.clear_composite_processor_ranges();
             self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
+            self.snapshot_lut = Some(DisplayLutSnapshot {
+                display_lut: self.display_lut.clone(),
+                byte_lut_range: self.byte_lut_range,
+            });
             self.byte_lut_unscaled = false;
+            self.byte_lut_range = None;
             self.snapshot_display_range = Some(self.display_range);
             // A new ByteProcessor starts with the default 0..255 range.
             self.display_range = DisplayRange {
@@ -2808,6 +2831,7 @@ impl ImageDocument {
         let color256 = matches!(self.slices[current], PixelPlane::Color256 { .. });
         if color256 && self.composite_display.is_none() {
             self.byte_lut_unscaled = false;
+            self.byte_lut_range = None;
             // StackConverter.java 40-44 sends COLOR_256 stacks to
             // convertRGBToGray8 (93-122) only for non-composite stacks.
             for plane in &mut self.slices {
@@ -2847,6 +2871,7 @@ impl ImageDocument {
                 .is_some_and(|lut| lut.is_color() && is_pseudo_color_lut(lut));
         if !preserves_unscaled_lut {
             self.byte_lut_unscaled = false;
+            self.byte_lut_range = None;
         }
         self.slices = self
             .slices
@@ -2879,7 +2904,7 @@ impl ImageDocument {
                         PixelPlane::Gray8(
                             pixels
                                 .iter()
-                                .map(|&px| short_to_byte(px, min, scale))
+                                .map(|&px| short_to_byte(px, min, scale, 255))
                                 .collect(),
                         )
                     }
@@ -2994,7 +3019,12 @@ impl ImageDocument {
             PixelPlane::Color256 { .. } => unreachable!("COLOR_256 was rejected above"),
         };
         self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
+        self.snapshot_lut = Some(DisplayLutSnapshot {
+            display_lut: self.display_lut.clone(),
+            byte_lut_range: self.byte_lut_range,
+        });
         self.byte_lut_unscaled = false;
+        self.byte_lut_range = None;
         self.slices[0] = converted;
         self.clear_composite_processor_ranges();
         // `imp.setProcessor` installs a fresh ShortProcessor whose range is
@@ -3030,6 +3060,7 @@ impl ImageDocument {
         // A whole-stack type conversion does not create an Undo buffer.
         self.clear_snapshot();
         self.byte_lut_unscaled = false;
+        self.byte_lut_range = None;
 
         // StackConverter.java 167 only scales a GRAY32 stack; GRAY8 stacks
         // keep their 0..=255 values (convertByteToShort ignores the scale).
@@ -3176,7 +3207,12 @@ impl ImageDocument {
         let converted_range =
             range_after_float_conversion(&self.slices[0], &converted, self.display_range);
         self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
+        self.snapshot_lut = Some(DisplayLutSnapshot {
+            display_lut: self.display_lut.clone(),
+            byte_lut_range: self.byte_lut_range,
+        });
         self.byte_lut_unscaled = false;
+        self.byte_lut_range = None;
         self.slices[0] = converted;
         self.clear_composite_processor_ranges();
         // ImageConverter.java 188 restores the original display range via
@@ -3208,6 +3244,7 @@ impl ImageDocument {
         // A whole-stack type conversion does not create an Undo buffer.
         self.clear_snapshot();
         self.byte_lut_unscaled = false;
+        self.byte_lut_range = None;
 
         let source_plane = self.slices[current].clone();
         self.slices = self
@@ -3247,10 +3284,6 @@ impl ImageDocument {
     /// Both call `ImageProcessor.convertToRGB`, which renders the processor
     /// as its displayed 8-bit image (TypeConverter.java 248-255).
     ///
-    /// Gray16/Gray32/Gray8 planes carry no LUT in this model, so ImageJ's
-    /// default non-inverting grayscale LUT is the only one that can be
-    /// reproduced; an inverting LUT on those types is not representable. An
-    /// inverting LUT on a `Color256` plane is representable and honored.
     /// Composite documents are rejected because ImageJ routes them through
     /// `RGBStackConverter` (StackConverter.java 229-231), which uses a
     /// different channel projection.
@@ -3291,8 +3324,13 @@ impl ImageDocument {
 
         if !is_stack {
             self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
+            self.snapshot_lut = Some(DisplayLutSnapshot {
+                display_lut: self.display_lut.clone(),
+                byte_lut_range: self.byte_lut_range,
+            });
         }
         self.byte_lut_unscaled = false;
+        self.byte_lut_range = None;
 
         let current = self.current_slice_index();
         if let PixelPlane::Gray32(pixels) = &self.slices[current] {
@@ -3325,6 +3363,7 @@ impl ImageDocument {
         self.snapshot_dimensions = None;
         self.snapshot_display_range = None;
         self.snapshot_byte_lut_unscaled = None;
+        self.snapshot_lut = None;
     }
 
     pub fn save_snapshot(&mut self) {
@@ -3332,6 +3371,7 @@ impl ImageDocument {
         self.snapshot_dimensions = Some((self.width, self.height));
         self.snapshot_byte_lut_unscaled = None;
         self.snapshot_display_range = None;
+        self.snapshot_lut = None;
     }
 
     pub fn undo(&mut self) -> bool {
@@ -3348,6 +3388,7 @@ impl ImageDocument {
             if prev.iter().any(|plane| plane.len() != expected) {
                 self.snapshot_display_range = None;
                 self.snapshot_byte_lut_unscaled = None;
+                self.snapshot_lut = None;
                 return false;
             }
             self.slices = prev;
@@ -3359,12 +3400,17 @@ impl ImageDocument {
             if let Some(byte_lut_unscaled) = self.snapshot_byte_lut_unscaled.take() {
                 self.byte_lut_unscaled = byte_lut_unscaled;
             }
+            if let Some(lut) = self.snapshot_lut.take() {
+                self.display_lut = lut.display_lut;
+                self.byte_lut_range = lut.byte_lut_range;
+            }
             let size = self.slices.len().max(1) as u32;
             self.current_slice = self.current_slice.clamp(1, size);
             true
         } else {
             self.snapshot_display_range = None;
             self.snapshot_byte_lut_unscaled = None;
+            self.snapshot_lut = None;
             false
         }
     }
@@ -3423,6 +3469,7 @@ impl ImageDocument {
         for plane in &mut self.slices {
             *plane = rotate_plane_90(plane, source_width, source_height, clockwise);
         }
+        self.byte_lut_range = None;
         self.width = source_height;
         self.height = source_width;
         // Transformer.java 61-69.
@@ -3502,6 +3549,7 @@ impl ImageDocument {
             }
             _ => {}
         }
+        self.byte_lut_range = None;
         if self.composite_display.is_some() {
             let channel_index = (self.get_channel() - 1) as usize;
             let (grayscale, lut, unscaled) = {
@@ -3563,6 +3611,7 @@ impl ImageDocument {
             self.slices[index],
             PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }
         );
+        self.byte_lut_range = None;
 
         if let Some((mode, channels)) = self
             .composite_display

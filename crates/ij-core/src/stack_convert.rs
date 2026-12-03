@@ -1007,12 +1007,20 @@ pub fn stack_to_images(source: &ImageDocument) -> Result<Vec<ImageDocument>, Sta
                 PixelPlane::Gray32(pixels) if range.min == 0.0 && range.max == 0.0 => {
                     crate::float_processor_range(pixels)
                 }
-                PixelPlane::Gray32(_) => range,
+                PixelPlane::Gray32(_) => DisplayRange {
+                    min: f64::from(range.min as f32),
+                    max: f64::from(range.max as f32),
+                },
                 _ => DisplayRange {
                     min: f64::from(crate::java_round_to_i32(range.min)),
                     max: f64::from(crate::java_round_to_i32(range.max)),
                 },
             };
+            if matches!(plane, PixelPlane::Gray8(_) | PixelPlane::Color256 { .. })
+                && range != doc.display_range
+            {
+                doc.byte_lut_range = Some(range);
+            }
         }
         images.push(doc);
     }

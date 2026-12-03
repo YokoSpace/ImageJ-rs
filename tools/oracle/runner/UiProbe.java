@@ -212,6 +212,13 @@ public final class UiProbe {
         }
     }
 
+    public static String foregroundColorAt(String x) {
+        ImagePlus image = currentImage();
+        new ij.gui.ImageCanvas(image).setDrawingColor(Integer.parseInt(x), 0, false);
+        java.awt.Color color = ij.gui.Toolbar.getForegroundColor();
+        return color.getRed() + "," + color.getGreen() + "," + color.getBlue();
+    }
+
     public static String renderedRgb(String unused) {
         BufferedImage rendered = currentImage().getProcessor().getBufferedImage();
         StringBuilder result = new StringBuilder();

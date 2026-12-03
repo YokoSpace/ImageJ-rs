@@ -1098,6 +1098,7 @@ impl Session {
         if mark_dirty {
             doc.snapshot_display_range = None;
             doc.snapshot_byte_lut_unscaled = None;
+            doc.snapshot_lut = None;
             self.dirty_images.insert(ticket.target);
         }
         self.bump_image_revision(ticket.target);

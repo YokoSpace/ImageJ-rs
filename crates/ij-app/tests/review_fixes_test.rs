@@ -829,6 +829,308 @@ fn composite_raster_saves_reject_before_replacing_files() {
 }
 
 #[test]
+fn composite_split_fractional_ranges_match_java() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    use ij_session::CommandOutcome;
+
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let cases = [
+        (
+            "byte",
+            8,
+            DisplayRange {
+                min: 63.51,
+                max: 65.49,
+            },
+            vec![
+                PixelPlane::Gray8(vec![64, 65]),
+                PixelPlane::Gray8(vec![0, 0]),
+            ],
+            "newImage(\"fractional\",\"8-bit color-mode\",2,1,2,1,1); Stack.setChannel(1); setPixel(0,0,64); setPixel(1,0,65); setMinAndMax(63.51,65.49); run(\"Stack to Images\"); selectImage(\"fractional-0001\"); print(\"RGB=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); print(\"RANGE=\"+call(\"tools.oracle.UiProbe.processorDisplayRange\",\"\")); run(\"RGB Color\"); print(\"CONVERTED=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"Undo\"); print(\"UNDO=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));",
+        ),
+        (
+            "float",
+            32,
+            DisplayRange {
+                min: 1_000_000.0,
+                max: 1_000_000.09,
+            },
+            vec![
+                PixelPlane::Gray32(vec![1_000_000.0, 1_000_000.0625]),
+                PixelPlane::Gray32(vec![0.0, 0.0]),
+            ],
+            "newImage(\"fractional\",\"32-bit color-mode\",2,1,2,1,1); Stack.setChannel(1); setPixel(0,0,1000000); setPixel(1,0,1000000.0625); setMinAndMax(1000000,1000000.09); run(\"Stack to Images\"); selectImage(\"fractional-0001\"); print(\"RGB=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); print(\"RANGE=\"+call(\"tools.oracle.UiProbe.processorDisplayRange\",\"\"));",
+        ),
+    ];
+    let mut failures = Vec::new();
+
+    for (name, depth, range, planes, java_macro) in cases {
+        let oracle = bridge.eval_macro(java_macro).unwrap();
+        let expected_rgb = parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "RGB=")
+                .strip_prefix("RGB=")
+                .unwrap(),
+        );
+        let expected_range = parse_oracle_display_range(&oracle.stdout, "RANGE=");
+        let known_range = if depth == 8 {
+            DisplayRange {
+                min: 64.0,
+                max: 65.0,
+            }
+        } else {
+            DisplayRange {
+                min: 1_000_000.0,
+                max: 1_000_000.0625,
+            }
+        };
+        assert_eq!(expected_range, known_range, "{name} Java processor range");
+        if depth == 8 {
+            assert_eq!(expected_rgb[1][0], 129, "fractional byte upper pixel");
+        }
+
+        let mut source =
+            ImageDocument::new_hyperstack("fractional", 2, 1, planes, 2, 1, 1).unwrap();
+        source.composite_display = Some(CompositeDisplay::new(
+            2,
+            source.display_range,
+            CompositeDisplayMode::Color,
+        ));
+        source.set_display_range(range);
+        let mut session = Session::new();
+        session.insert_doc(source);
+        let CommandOutcome::ImagesOpened(ids) =
+            session.dispatch(Command::StackToImages).unwrap()
+        else {
+            panic!("expected split images");
+        };
+        let mut output = session.get_image(ids[0]).unwrap().clone();
+        let actual_rgb = rendered_rgb(&output);
+        if actual_rgb != expected_rgb {
+            failures.push(format!(
+                "{name} split RGB: Rust {actual_rgb:?}, Java {expected_rgb:?}"
+            ));
+        }
+        if output.display_range != expected_range {
+            failures.push(format!(
+                "{name} split range: Rust {:?}, Java {expected_range:?}",
+                output.display_range
+            ));
+        }
+
+        if depth == 8 {
+            let expected_converted = parse_rgb_triplets(
+                oracle_line(&oracle.stdout, "CONVERTED=")
+                    .strip_prefix("CONVERTED=")
+                    .unwrap(),
+            );
+            let expected_undo = parse_rgb_triplets(
+                oracle_line(&oracle.stdout, "UNDO=")
+                    .strip_prefix("UNDO=")
+                    .unwrap(),
+            );
+            assert_eq!(expected_undo, expected_rgb, "Java byte conversion Undo");
+            let before = rendered_rgb(&output);
+            output.convert_to_rgb().unwrap();
+            let converted = rendered_rgb(&output);
+            assert!(output.undo(), "byte RGB conversion should be undoable");
+            let undone = rendered_rgb(&output);
+            if converted != expected_converted {
+                failures.push(format!(
+                    "byte RGB conversion: Rust {converted:?}, Java {expected_converted:?}"
+                ));
+            }
+            if undone != expected_undo || undone != before {
+                failures.push(format!(
+                    "byte RGB Undo: Rust {undone:?}, before {before:?}, Java {expected_undo:?}"
+                ));
+            }
+        }
+    }
+
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn short_threshold_preview_matches_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let oracle = bridge
+        .eval_macro(
+            "newImage(\"threshold\",\"16-bit black\",3,1,1); setPixel(0,0,38400); setPixel(1,0,50000); setPixel(2,0,65535); setMinAndMax(0,65535); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); print(\"NORMAL=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); setThreshold(40000,60000); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); print(\"THRESHOLD=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));",
+        )
+        .unwrap();
+    let expected_normal = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "NORMAL=")
+            .strip_prefix("NORMAL=")
+            .unwrap(),
+    );
+    let expected_threshold = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "THRESHOLD=")
+            .strip_prefix("THRESHOLD=")
+            .unwrap(),
+    );
+    assert_eq!(
+        expected_normal,
+        vec![[150, 150, 150], [195, 195, 195], [255, 255, 255]],
+        "normal ShortProcessor scaling",
+    );
+    assert_eq!(
+        expected_threshold,
+        vec![[149, 149, 149], [255, 0, 0], [254, 254, 254]],
+        "threshold ShortProcessor scaling",
+    );
+
+    let mut source = ImageDocument::new(
+        "threshold",
+        3,
+        1,
+        PixelPlane::Gray16(vec![38_400, 50_000, 65_535]),
+    )
+    .unwrap();
+    source.set_display_range(DisplayRange {
+        min: 0.0,
+        max: 65_535.0,
+    });
+    let normal = rendered_rgb(&source);
+    assert_eq!(normal, expected_normal);
+    source.threshold = Some(ThresholdLevels {
+        lower: 40_000.0,
+        upper: 60_000.0,
+    });
+    assert_eq!(rendered_rgb(&source), expected_threshold);
+}
+
+#[test]
+fn rgb_conversion_undo_preserves_display_lut() {
+    use ij_core::{NewImageFill, NewImageType};
+
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (name, type_name, image_type) in [
+        ("white16", "16-bit white", NewImageType::Gray16),
+        ("white32", "32-bit white", NewImageType::Gray32),
+    ] {
+        let oracle = bridge
+            .eval_macro(&format!(
+                "newImage(\"{name}\",\"{type_name}\",1,1,1); print(\"BEFORE=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"RGB Color\"); print(\"CONVERTED=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"Undo\"); print(\"UNDO=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));"
+            ))
+            .unwrap();
+        let expected_before = parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "BEFORE=")
+                .strip_prefix("BEFORE=")
+                .unwrap(),
+        );
+        let expected_converted = parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "CONVERTED=")
+                .strip_prefix("CONVERTED=")
+                .unwrap(),
+        );
+        let expected_undo = parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "UNDO=")
+                .strip_prefix("UNDO=")
+                .unwrap(),
+        );
+        let doc = ImageDocument::new_image(
+            name,
+            image_type,
+            NewImageFill::White,
+            1,
+            1,
+            1,
+            1,
+        )
+        .unwrap();
+        let mut session = Session::new();
+        let id = session.insert_doc(doc);
+        let before = rendered_rgb(session.get_image(id).unwrap());
+        assert_eq!(before, expected_before, "{name} before conversion");
+        session.dispatch(Command::ConvertToRgb).unwrap();
+        assert_eq!(
+            rendered_rgb(session.get_image(id).unwrap()),
+            expected_converted,
+            "{name} RGB conversion",
+        );
+        session.dispatch(Command::Undo).unwrap();
+        assert_eq!(
+            rendered_rgb(session.get_image(id).unwrap()),
+            expected_undo,
+            "{name} RGB conversion Undo",
+        );
+    }
+
+    let range = DisplayRange {
+        min: 64.0,
+        max: 192.0,
+    };
+    let oracle = bridge
+        .eval_macro(
+            "newImage(\"inverted\",\"8-bit black\",1,1,1); setPixel(0,0,96); setMinAndMax(64,192); run(\"Invert LUTs\"); print(\"BEFORE=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"RGB Color\"); print(\"CONVERTED=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"Undo\"); print(\"UNDO=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));",
+        )
+        .unwrap();
+    let expected_before = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "BEFORE=")
+            .strip_prefix("BEFORE=")
+            .unwrap(),
+    );
+    let expected_converted = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "CONVERTED=")
+            .strip_prefix("CONVERTED=")
+            .unwrap(),
+    );
+    let expected_undo = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "UNDO=")
+            .strip_prefix("UNDO=")
+            .unwrap(),
+    );
+    let mut inverted = ImageDocument::new("inverted", 1, 1, PixelPlane::Gray8(vec![96])).unwrap();
+    inverted.set_display_range(range);
+    inverted.invert_luts().unwrap();
+    let mut session = Session::new();
+    let id = session.insert_doc(inverted);
+    assert_eq!(rendered_rgb(session.get_image(id).unwrap()), expected_before);
+    session.dispatch(Command::ConvertToRgb).unwrap();
+    assert_eq!(
+        rendered_rgb(session.get_image(id).unwrap()),
+        expected_converted
+    );
+    session.dispatch(Command::Undo).unwrap();
+    assert_eq!(rendered_rgb(session.get_image(id).unwrap()), expected_undo);
+
+    let oracle = bridge
+        .eval_macro(
+            "newImage(\"none\",\"8-bit black\",1,1,1); setPixel(0,0,96); print(\"BEFORE=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"RGB Color\"); print(\"CONVERTED=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"Undo\"); print(\"UNDO=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));",
+        )
+        .unwrap();
+    let expected_before = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "BEFORE=")
+            .strip_prefix("BEFORE=")
+            .unwrap(),
+    );
+    let expected_converted = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "CONVERTED=")
+            .strip_prefix("CONVERTED=")
+            .unwrap(),
+    );
+    let expected_undo = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "UNDO=")
+            .strip_prefix("UNDO=")
+            .unwrap(),
+    );
+    let none_lut = ImageDocument::new("none", 1, 1, PixelPlane::Gray8(vec![96])).unwrap();
+    assert!(none_lut.current_display_lut().is_none());
+    let mut session = Session::new();
+    let id = session.insert_doc(none_lut);
+    assert_eq!(rendered_rgb(session.get_image(id).unwrap()), expected_before);
+    session.dispatch(Command::ConvertToRgb).unwrap();
+    assert_eq!(
+        rendered_rgb(session.get_image(id).unwrap()),
+        expected_converted
+    );
+    session.dispatch(Command::Undo).unwrap();
+    let restored = session.get_image(id).unwrap();
+    assert!(restored.current_display_lut().is_none());
+    assert_eq!(rendered_rgb(restored), expected_undo);
+}
+
+#[test]
 fn gray8_threshold_highlight_red() {
     // Test that 8-bit pixels within active threshold are rendered in classic RED_LUT (255, 0, 0, 255)
     let plane = PixelPlane::Gray8(vec![10, 50, 100, 150, 220]);
