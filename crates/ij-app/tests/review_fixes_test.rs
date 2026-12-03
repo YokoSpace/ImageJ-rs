@@ -1,10 +1,56 @@
 use egui::{Context, Pos2, RawInput, Stroke, Vec2};
+use ij_bridge::JavaOracleBridge;
 use ij_app::app::{ImageJApp, draw_ellipse_stroke};
 use ij_app::pixel_render::{plane_to_rgba, plane_to_rgba_with_lut};
 use ij_app::tool::Tool;
 use ij_core::{
     DisplayRange, ImageDocument, Lut256, PixelPlane, Roi, ThresholdLevels, format_ij_num,
 };
+use ij_session::{Command, Session};
+use std::path::PathBuf;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|path| path.parent())
+        .unwrap()
+        .to_path_buf()
+}
+
+fn oracle_line<'a>(stdout: &'a str, prefix: &str) -> &'a str {
+    stdout
+        .lines()
+        .find(|line| line.starts_with(prefix))
+        .unwrap_or_else(|| panic!("missing oracle line {prefix:?} in:\n{stdout}"))
+}
+
+fn parse_rgb_triplets(value: &str) -> Vec<[u8; 3]> {
+    value
+        .split(';')
+        .map(|pixel| {
+            let mut channels = pixel.split(',').map(|channel| channel.parse::<u8>().unwrap());
+            [
+                channels.next().unwrap(),
+                channels.next().unwrap(),
+                channels.next().unwrap(),
+            ]
+        })
+        .collect()
+}
+
+fn rendered_rgb(doc: &ImageDocument) -> Vec<[u8; 3]> {
+    let rgba = plane_to_rgba_with_lut(
+        doc.plane(),
+        doc.width,
+        doc.height,
+        doc.rendering_display_range(),
+        doc.threshold,
+        doc.current_display_lut(),
+    );
+    rgba.chunks_exact(4)
+        .map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect()
+}
 
 #[test]
 fn gray8_display_range_scaling() {
@@ -28,6 +74,139 @@ fn gray8_display_range_scaling() {
     assert_eq!(rgba[16], 255);
     // Pixel 5 (val 255 > max 200) -> 255
     assert_eq!(rgba[20], 255);
+}
+
+#[test]
+fn invert_luts_byte_contrast_rendering_matches_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let oracle = bridge
+        .eval_macro(
+            r#"function seedPixels() {
+                   setPixel(0,0,32); setPixel(1,0,64); setPixel(2,0,192);
+                   setPixel(3,0,224); setPixel(4,0,0); setPixel(5,0,255);
+                   setMinAndMax(64,192);
+               }
+               newImage("unscaled","8-bit black",6,1,1); seedPixels();
+               run("Invert LUTs");
+               print("UNSCALED_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("UNSCALED_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               setMinAndMax(64,192);
+               print("REAPPLIED_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("REAPPLIED_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               newImage("ordinary","8-bit black",6,1,1); seedPixels();
+               run("Invert LUTs"); run("Invert LUT");
+               print("ORDINARY_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("ORDINARY_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));"#,
+        )
+        .unwrap();
+
+    let range = DisplayRange {
+        min: 64.0,
+        max: 192.0,
+    };
+    let pixels = vec![32, 64, 192, 224, 0, 255];
+    let mut session = Session::new();
+    let id = session.insert_doc(
+        ImageDocument::new("unscaled", 6, 1, PixelPlane::Gray8(pixels.clone())).unwrap(),
+    );
+    session
+        .dispatch(Command::SetDisplayRange {
+            min: range.min,
+            max: range.max,
+        })
+        .unwrap();
+    session.dispatch(Command::InvertLuts).unwrap();
+
+    let doc = session.get_image(id).unwrap();
+    assert_eq!(doc.display_range, range);
+    assert!(doc.byte_lut_unscaled);
+    assert_eq!(
+        doc.rendering_display_range(),
+        DisplayRange {
+            min: 0.0,
+            max: 255.0,
+        }
+    );
+    assert_eq!(
+        oracle_line(&oracle.stdout, "UNSCALED_RANGE="),
+        "UNSCALED_RANGE=64.0,192.0"
+    );
+    assert_eq!(
+        rendered_rgb(doc),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "UNSCALED_RGB=")
+                .strip_prefix("UNSCALED_RGB=")
+                .unwrap()
+        )
+    );
+    let duplicate = doc
+        .duplicate("duplicate".into(), true, None)
+        .unwrap();
+    assert!(duplicate.byte_lut_unscaled);
+    assert_eq!(
+        duplicate.rendering_display_range(),
+        DisplayRange {
+            min: 0.0,
+            max: 255.0,
+        }
+    );
+    let mut converted = duplicate
+        .duplicate("converted".into(), true, None)
+        .unwrap();
+    converted.convert_to_16bit().unwrap();
+    assert!(!converted.byte_lut_unscaled);
+    converted.convert_to_8bit();
+    assert!(!converted.byte_lut_unscaled);
+
+    session
+        .dispatch(Command::SetDisplayRange {
+            min: range.min,
+            max: range.max,
+        })
+        .unwrap();
+    let doc = session.get_image(id).unwrap();
+    assert!(!doc.byte_lut_unscaled);
+    assert_eq!(doc.rendering_display_range(), range);
+    assert_eq!(
+        rendered_rgb(doc),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "REAPPLIED_RGB=")
+                .strip_prefix("REAPPLIED_RGB=")
+                .unwrap()
+        )
+    );
+    assert_eq!(
+        oracle_line(&oracle.stdout, "REAPPLIED_RANGE="),
+        "REAPPLIED_RANGE=64.0,192.0"
+    );
+
+    let mut ordinary_session = Session::new();
+    let ordinary_id = ordinary_session.insert_doc(
+        ImageDocument::new("ordinary", 6, 1, PixelPlane::Gray8(pixels)).unwrap(),
+    );
+    ordinary_session
+        .dispatch(Command::SetDisplayRange {
+            min: range.min,
+            max: range.max,
+        })
+        .unwrap();
+    ordinary_session.dispatch(Command::InvertLuts).unwrap();
+    ordinary_session.dispatch(Command::InvertLut).unwrap();
+    let ordinary = ordinary_session.get_image(ordinary_id).unwrap();
+    assert!(!ordinary.byte_lut_unscaled);
+    assert_eq!(ordinary.rendering_display_range(), range);
+    assert_eq!(
+        rendered_rgb(ordinary),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "ORDINARY_RGB=")
+                .strip_prefix("ORDINARY_RGB=")
+                .unwrap()
+        )
+    );
+    assert_eq!(
+        oracle_line(&oracle.stdout, "ORDINARY_RANGE="),
+        "ORDINARY_RANGE=64.0,192.0"
+    );
 }
 
 #[test]

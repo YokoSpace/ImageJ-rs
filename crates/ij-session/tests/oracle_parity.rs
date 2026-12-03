@@ -26935,6 +26935,188 @@ fn composite_mode_above_eight_channels_becomes_color_and_duplicate_is_single_cha
 }
 
 #[test]
+fn parity_duplicate_single_channel_composite_stack_preserves_lut() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let oracle = bridge
+        .eval_macro(
+            r#"newImage("single-comp","8-bit black",1,1,2);
+               setPixel(0,0,10); setSlice(2); setPixel(0,0,20);
+               Stack.setDimensions(1,2,1);
+               print("SRC_COMPOSITE="+call("tools.oracle.UiProbe.makeSingleChannelComposite","Color"));
+               Stack.setPosition(1,2,1); setMinAndMax(10,100);
+               getLut(r,g,b); print("SRC_LUT="+r[0]+","+g[0]+","+b[0]+";"+r[255]+","+g[255]+","+b[255]);
+               print("DUP_COMPOSITE="+call("tools.oracle.UiProbe.duplicateCurrentFullStack",""));
+               getDimensions(w,h,c,z,t); Stack.getPosition(pc,pz,pt); getMinAndMax(mn,mx);
+               print("DUP="+w+","+h+","+c+","+z+","+t+","+pc+","+pz+","+pt+","+getSliceNumber()+","+mn+","+mx);
+               getLut(r,g,b); print("DUP_LUT="+r[0]+","+g[0]+","+b[0]+";"+r[255]+","+g[255]+","+b[255]);
+               run("Invert LUT"); getLut(r,g,b);
+               print("INVERTED_LUT="+r[0]+","+g[0]+","+b[0]+";"+r[255]+","+g[255]+","+b[255]);"#,
+        )
+        .unwrap();
+
+    assert_eq!(
+        oracle_line(&oracle.stdout, "SRC_COMPOSITE="),
+        "SRC_COMPOSITE=true"
+    );
+    assert_eq!(oracle_line(&oracle.stdout, "SRC_LUT="), "SRC_LUT=0,0,0;255,0,0");
+    assert_eq!(
+        oracle_line(&oracle.stdout, "DUP_COMPOSITE="),
+        "DUP_COMPOSITE=true"
+    );
+    assert_eq!(
+        oracle_line(&oracle.stdout, "DUP="),
+        "DUP=1,1,1,2,1,1,2,1,2,10,100"
+    );
+    assert_eq!(
+        oracle_line(&oracle.stdout, "DUP_LUT="),
+        "DUP_LUT=0,0,0;255,0,0"
+    );
+    assert_eq!(
+        oracle_line(&oracle.stdout, "INVERTED_LUT="),
+        "INVERTED_LUT=255,0,0;0,0,0"
+    );
+
+    let range = DisplayRange {
+        min: 10.0,
+        max: 100.0,
+    };
+    let mut source = ImageDocument::new_hyperstack(
+        "single-comp.tif",
+        1,
+        1,
+        vec![PixelPlane::Gray8(vec![10]), PixelPlane::Gray8(vec![20])],
+        1,
+        2,
+        1,
+    )
+    .unwrap();
+    source.composite_display = Some(CompositeDisplay::new(
+        1,
+        source.display_range,
+        CompositeDisplayMode::Color,
+    ));
+    source.set_position(1, 2, 1);
+    source.set_display_range(range);
+    assert!(
+        source
+            .duplicate("single-plane".into(), false, None)
+            .unwrap()
+            .composite_display
+            .is_none()
+    );
+    assert!(
+        source
+            .duplicate("partial-stack".into(), true, Some((2, 2)))
+            .unwrap()
+            .composite_display
+            .is_none()
+    );
+
+    let mut session = Session::new();
+    session.insert_doc(source);
+    let CommandOutcome::ImageOpened(duplicate_id) = session
+        .dispatch(Command::Duplicate {
+            title: Some("single-comp-duplicate".into()),
+            duplicate_stack: true,
+            first_slice: None,
+            last_slice: None,
+        })
+        .unwrap()
+    else {
+        panic!("Duplicate must open an image")
+    };
+    session.dispatch(Command::InvertLut).unwrap();
+
+    let duplicate = session.get_image(duplicate_id).unwrap();
+    assert_eq!(duplicate.get_dimensions().to_vec(), vec![1, 1, 1, 2, 1]);
+    assert_eq!(duplicate.current_slice, 2);
+    assert_eq!(duplicate.position, [1, 2, 1]);
+    assert_eq!(duplicate.display_range, range);
+    let composite = duplicate
+        .composite_display
+        .as_ref()
+        .expect("full-stack duplicate must preserve its CompositeImage state");
+    assert_eq!(composite.mode, CompositeDisplayMode::Color);
+    let lut = duplicate.current_display_lut().unwrap();
+    assert_eq!((lut.r[0], lut.g[0], lut.b[0]), (255, 0, 0));
+    assert_eq!((lut.r[255], lut.g[255], lut.b[255]), (0, 0, 0));
+}
+
+#[test]
+fn parity_invert_luts_channel_traversal_clears_undo() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let oracle = bridge
+        .eval_macro(
+            r#"newImage("multi","8-bit black",1,1,2);
+               setPixel(0,0,23); setSlice(2); setPixel(0,0,77);
+               Stack.setDimensions(2,1,1); setSlice(1);
+               run("Invert", "slice"); run("Invert LUTs"); run("Undo");
+               setSlice(1); multi1=getPixel(0,0);
+               setSlice(2); multi2=getPixel(0,0);
+               print("MULTI_PIXELS="+multi1+","+multi2);
+               newImage("single","8-bit black",1,1,2);
+               setPixel(0,0,23); setSlice(2); setPixel(0,0,77);
+               Stack.setDimensions(1,2,1); setSlice(1);
+               run("Invert", "slice"); run("Invert LUTs"); run("Undo");
+               setSlice(1); single1=getPixel(0,0);
+               setSlice(2); single2=getPixel(0,0);
+               print("SINGLE_PIXELS="+single1+","+single2);"#,
+        )
+        .unwrap();
+    assert_eq!(oracle_line(&oracle.stdout, "MULTI_PIXELS="), "MULTI_PIXELS=232,77");
+    assert_eq!(
+        oracle_line(&oracle.stdout, "SINGLE_PIXELS="),
+        "SINGLE_PIXELS=23,77"
+    );
+
+    let original = vec![PixelPlane::Gray8(vec![23]), PixelPlane::Gray8(vec![77])];
+    let mut multi = ImageDocument::new_hyperstack(
+        "multi.tif",
+        1,
+        1,
+        original.clone(),
+        2,
+        1,
+        1,
+    )
+    .unwrap();
+    multi.set_position(1, 1, 1);
+    let mut multi_session = Session::new();
+    let multi_id = multi_session.insert_doc(multi);
+    multi_session.dispatch(Command::Invert).unwrap();
+    multi_session.dispatch(Command::InvertLuts).unwrap();
+    assert_eq!(
+        multi_session.dispatch(Command::Undo).unwrap(),
+        CommandOutcome::NothingToUndo
+    );
+    assert_eq!(
+        multi_session.get_image(multi_id).unwrap().slices,
+        vec![PixelPlane::Gray8(vec![232]), PixelPlane::Gray8(vec![77])]
+    );
+
+    let mut single = ImageDocument::new_hyperstack(
+        "single.tif",
+        1,
+        1,
+        original.clone(),
+        1,
+        2,
+        1,
+    )
+    .unwrap();
+    single.set_position(1, 1, 1);
+    let mut single_session = Session::new();
+    let single_id = single_session.insert_doc(single);
+    single_session.dispatch(Command::Invert).unwrap();
+    single_session.dispatch(Command::InvertLuts).unwrap();
+    assert_eq!(
+        single_session.dispatch(Command::Undo).unwrap(),
+        CommandOutcome::Undone
+    );
+    assert_eq!(single_session.get_image(single_id).unwrap().slices, original);
+}
+
+#[test]
 fn parity_invert_luts_noncomposite_multichannel_reuses_one_processor_lut() {
     let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
     let oracle = bridge
