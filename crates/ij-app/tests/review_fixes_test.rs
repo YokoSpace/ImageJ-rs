@@ -52,6 +52,30 @@ fn rendered_rgb(doc: &ImageDocument) -> Vec<[u8; 3]> {
         .collect()
 }
 
+fn parse_oracle_display_range(stdout: &str, prefix: &str) -> DisplayRange {
+    let mut values = oracle_line(stdout, prefix)
+        .strip_prefix(prefix)
+        .unwrap()
+        .split(',');
+    DisplayRange {
+        min: values.next().unwrap().parse().unwrap(),
+        max: values.next().unwrap().parse().unwrap(),
+    }
+}
+
+fn unscaled_doc(title: &str, planes: Vec<PixelPlane>, range: DisplayRange) -> ImageDocument {
+    let mut session = Session::new();
+    let id = session.insert_doc(ImageDocument::new_stack(title, 6, 1, planes).unwrap());
+    session
+        .dispatch(Command::SetDisplayRange {
+            min: range.min,
+            max: range.max,
+        })
+        .unwrap();
+    session.dispatch(Command::InvertLuts).unwrap();
+    session.get_image(id).unwrap().clone()
+}
+
 #[test]
 fn gray8_display_range_scaling() {
     // Test 8-bit brightness & contrast scaling per ImageJ ByteProcessor.setMinAndMax
@@ -81,22 +105,67 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
     let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
     let oracle = bridge
         .eval_macro(
-            r#"function seedPixels() {
-                   setPixel(0,0,32); setPixel(1,0,64); setPixel(2,0,192);
-                   setPixel(3,0,224); setPixel(4,0,0); setPixel(5,0,255);
-                   setMinAndMax(64,192);
+            r#"function seedPixels(reverse) {
+                   if (reverse==0) {
+                       setPixel(0,0,32); setPixel(1,0,64); setPixel(2,0,192);
+                       setPixel(3,0,224); setPixel(4,0,0); setPixel(5,0,255);
+                   } else {
+                       setPixel(0,0,0); setPixel(1,0,255); setPixel(2,0,224);
+                       setPixel(3,0,192); setPixel(4,0,64); setPixel(5,0,32);
+                   }
                }
-               newImage("unscaled","8-bit black",6,1,1); seedPixels();
-               run("Invert LUTs");
+               function seedSingle(title) {
+                   newImage(title,"8-bit black",6,1,1);
+                   seedPixels(0); setMinAndMax(64,192); run("Invert LUTs");
+               }
+               function seedStack(title) {
+                   newImage(title,"8-bit black",6,1,2);
+                   setSlice(1); seedPixels(0); setSlice(2); seedPixels(1);
+                   Stack.setDimensions(1,2,1); setSlice(1);
+                   setMinAndMax(64,192); run("Invert LUTs");
+               }
+               seedSingle("unscaled");
                print("UNSCALED_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
                print("UNSCALED_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
                setMinAndMax(64,192);
                print("REAPPLIED_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
                print("REAPPLIED_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
-               newImage("ordinary","8-bit black",6,1,1); seedPixels();
-               run("Invert LUTs"); run("Invert LUT");
+               seedSingle("ordinary"); run("Invert LUT");
                print("ORDINARY_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
-               print("ORDINARY_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));"#,
+               print("ORDINARY_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               seedSingle("rgb-single"); run("RGB Color");
+               print("RGB_SINGLE_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("RGB_SINGLE_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               seedStack("rgb-stack"); run("RGB Color"); setSlice(1);
+               print("RGB_STACK1_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("RGB_STACK1_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               setSlice(2);
+               print("RGB_STACK2_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("RGB_STACK2_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               seedStack("duplicate-full");
+               print("DUP_FULL_COMPOSITE="+call("tools.oracle.UiProbe.duplicateCurrentFullStack",""));
+               print("DUP_FULL_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("DUP_FULL_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               seedStack("duplicate-range");
+               print("DUP_RANGE_COMPOSITE="+call("tools.oracle.UiProbe.duplicateCurrentStackRange","2,2"));
+               print("DUP_RANGE_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("DUP_RANGE_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               seedStack("duplicate-crop"); makeRectangle(1,0,4,1);
+               print("DUP_CROP_COMPOSITE="+call("tools.oracle.UiProbe.duplicateCurrentCrop",""));
+               print("DUP_CROP_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("DUP_CROP_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               seedSingle("type8"); run("8-bit");
+               print("TYPE8_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("TYPE8_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               seedSingle("undo16"); run("16-bit"); run("Undo");
+               print("UNDO16_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("UNDO16_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               seedSingle("undo32"); run("32-bit"); run("Undo");
+               print("UNDO32_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("UNDO32_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               seedSingle("pixel-undo"); run("Invert","slice"); setMinAndMax(64,192); run("Undo");
+               print("PIXEL_UNDO_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("PIXEL_UNDO_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));"#,
         )
         .unwrap();
 
@@ -142,13 +211,28 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
     let duplicate = doc
         .duplicate("duplicate".into(), true, None)
         .unwrap();
-    assert!(duplicate.byte_lut_unscaled);
+    assert!(!duplicate.byte_lut_unscaled);
+    assert_eq!(
+        duplicate.display_range,
+        DisplayRange {
+            min: 0.0,
+            max: 255.0,
+        }
+    );
     assert_eq!(
         duplicate.rendering_display_range(),
         DisplayRange {
             min: 0.0,
             max: 255.0,
         }
+    );
+    assert_eq!(
+        rendered_rgb(&duplicate),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "UNSCALED_RGB=")
+                .strip_prefix("UNSCALED_RGB=")
+                .unwrap()
+        )
     );
     let mut converted = duplicate
         .duplicate("converted".into(), true, None)
@@ -206,6 +290,202 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
     assert_eq!(
         oracle_line(&oracle.stdout, "ORDINARY_RANGE="),
         "ORDINARY_RANGE=64.0,192.0"
+    );
+
+    let single_pixels = vec![32, 64, 192, 224, 0, 255];
+    let stack_planes = vec![
+        PixelPlane::Gray8(single_pixels.clone()),
+        PixelPlane::Gray8(vec![0, 255, 224, 192, 64, 32]),
+    ];
+
+    let mut rgb_single = unscaled_doc(
+        "rgb-single",
+        vec![PixelPlane::Gray8(single_pixels.clone())],
+        range,
+    );
+    rgb_single.convert_to_rgb();
+    assert_eq!(
+        rgb_single.display_range,
+        parse_oracle_display_range(&oracle.stdout, "RGB_SINGLE_RANGE=")
+    );
+    assert_eq!(
+        rendered_rgb(&rgb_single),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "RGB_SINGLE_RGB=")
+                .strip_prefix("RGB_SINGLE_RGB=")
+                .unwrap()
+        )
+    );
+
+    let mut rgb_stack = unscaled_doc("rgb-stack", stack_planes.clone(), range);
+    rgb_stack.convert_to_rgb();
+    assert_eq!(
+        rgb_stack.display_range,
+        parse_oracle_display_range(&oracle.stdout, "RGB_STACK1_RANGE=")
+    );
+    assert_eq!(
+        rendered_rgb(&rgb_stack),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "RGB_STACK1_RGB=")
+                .strip_prefix("RGB_STACK1_RGB=")
+                .unwrap()
+        )
+    );
+    rgb_stack.set_position(1, 2, 1);
+    assert_eq!(
+        rendered_rgb(&rgb_stack),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "RGB_STACK2_RGB=")
+                .strip_prefix("RGB_STACK2_RGB=")
+                .unwrap()
+        )
+    );
+
+    let full_source = unscaled_doc("duplicate-full", stack_planes.clone(), range);
+    let source_slices = full_source.slices.clone();
+    let full_duplicate = full_source
+        .duplicate("full-duplicate".into(), true, None)
+        .unwrap();
+    assert!(!full_duplicate.byte_lut_unscaled);
+    assert_eq!(
+        full_duplicate.display_range,
+        parse_oracle_display_range(&oracle.stdout, "DUP_FULL_RANGE=")
+    );
+    assert_eq!(
+        rendered_rgb(&full_duplicate),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "DUP_FULL_RGB=")
+                .strip_prefix("DUP_FULL_RGB=")
+                .unwrap()
+        )
+    );
+    let range_duplicate = full_source
+        .duplicate("range-duplicate".into(), true, Some((2, 2)))
+        .unwrap();
+    assert!(!range_duplicate.byte_lut_unscaled);
+    assert_eq!(
+        range_duplicate.display_range,
+        parse_oracle_display_range(&oracle.stdout, "DUP_RANGE_RANGE=")
+    );
+    assert_eq!(
+        rendered_rgb(&range_duplicate),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "DUP_RANGE_RGB=")
+                .strip_prefix("DUP_RANGE_RGB=")
+                .unwrap()
+        )
+    );
+    assert_eq!(full_source.slices, source_slices);
+    assert!(full_source.byte_lut_unscaled);
+    assert_eq!(full_source.display_range, range);
+
+    let mut crop_source = unscaled_doc("duplicate-crop", stack_planes.clone(), range);
+    crop_source.set_rect_roi(1, 0, 4, 1).unwrap();
+    let crop_source_slices = crop_source.slices.clone();
+    let crop_duplicate = crop_source
+        .duplicate("crop-duplicate".into(), false, None)
+        .unwrap();
+    assert!(!crop_duplicate.byte_lut_unscaled);
+    assert_eq!(
+        crop_duplicate.display_range,
+        parse_oracle_display_range(&oracle.stdout, "DUP_CROP_RANGE=")
+    );
+    assert_eq!(
+        rendered_rgb(&crop_duplicate),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "DUP_CROP_RGB=")
+                .strip_prefix("DUP_CROP_RGB=")
+                .unwrap()
+        )
+    );
+    assert_eq!(crop_source.slices, crop_source_slices);
+    assert!(crop_source.byte_lut_unscaled);
+    assert_eq!(crop_source.display_range, range);
+
+    let mut type8 = unscaled_doc(
+        "type8",
+        vec![PixelPlane::Gray8(single_pixels.clone())],
+        range,
+    );
+    type8.convert_to_8bit();
+    assert!(type8.byte_lut_unscaled);
+    assert_eq!(
+        type8.display_range,
+        parse_oracle_display_range(&oracle.stdout, "TYPE8_RANGE=")
+    );
+    assert_eq!(
+        rendered_rgb(&type8),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "TYPE8_RGB=")
+                .strip_prefix("TYPE8_RGB=")
+                .unwrap()
+        )
+    );
+
+    let mut undo16 = unscaled_doc(
+        "undo16",
+        vec![PixelPlane::Gray8(single_pixels.clone())],
+        range,
+    );
+    undo16.convert_to_16bit().unwrap();
+    assert!(!undo16.byte_lut_unscaled);
+    assert!(undo16.undo());
+    assert!(undo16.byte_lut_unscaled);
+    assert_eq!(undo16.display_range, range);
+    assert_eq!(
+        rendered_rgb(&undo16),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "UNDO16_RGB=")
+                .strip_prefix("UNDO16_RGB=")
+                .unwrap()
+        )
+    );
+    assert_eq!(
+        parse_oracle_display_range(&oracle.stdout, "UNDO16_RANGE="),
+        range
+    );
+
+    let mut undo32 = unscaled_doc(
+        "undo32",
+        vec![PixelPlane::Gray8(single_pixels.clone())],
+        range,
+    );
+    undo32.convert_to_32bit().unwrap();
+    assert!(!undo32.byte_lut_unscaled);
+    assert!(undo32.undo());
+    assert!(undo32.byte_lut_unscaled);
+    assert_eq!(undo32.display_range, range);
+    assert_eq!(
+        rendered_rgb(&undo32),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "UNDO32_RGB=")
+                .strip_prefix("UNDO32_RGB=")
+                .unwrap()
+        )
+    );
+    assert_eq!(
+        parse_oracle_display_range(&oracle.stdout, "UNDO32_RANGE="),
+        range
+    );
+
+    let mut pixel_undo = unscaled_doc(
+        "pixel-undo",
+        vec![PixelPlane::Gray8(single_pixels)],
+        range,
+    );
+    pixel_undo.invert_stack();
+    pixel_undo.set_display_range(range);
+    assert!(!pixel_undo.byte_lut_unscaled);
+    assert!(pixel_undo.undo());
+    assert!(!pixel_undo.byte_lut_unscaled);
+    assert_eq!(pixel_undo.display_range, range);
+    assert_eq!(
+        rendered_rgb(&pixel_undo),
+        parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "PIXEL_UNDO_RGB=")
+                .strip_prefix("PIXEL_UNDO_RGB=")
+                .unwrap()
+        )
     );
 }
 

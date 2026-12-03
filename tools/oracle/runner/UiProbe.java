@@ -156,6 +156,23 @@ public final class UiProbe {
         return String.valueOf(duplicate.isComposite());
     }
 
+    public static String duplicateCurrentStackRange(String range) {
+        String[] slices = range.split(",");
+        ImagePlus duplicate = new Duplicator().run(
+            currentImage(),
+            Integer.parseInt(slices[0]),
+            Integer.parseInt(slices[1])
+        );
+        WindowManager.setTempCurrentImage(duplicate);
+        return String.valueOf(duplicate.isComposite());
+    }
+
+    public static String duplicateCurrentCrop(String unused) {
+        ImagePlus duplicate = new Duplicator().crop(currentImage());
+        WindowManager.setTempCurrentImage(duplicate);
+        return String.valueOf(duplicate.isComposite());
+    }
+
     public static String processorDisplayRange(String unused) {
         ImageProcessor processor = currentImage().getProcessor();
         return processor.getMin() + "," + processor.getMax();

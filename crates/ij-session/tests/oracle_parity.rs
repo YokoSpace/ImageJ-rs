@@ -26950,7 +26950,10 @@ fn parity_duplicate_single_channel_composite_stack_preserves_lut() {
                print("DUP="+w+","+h+","+c+","+z+","+t+","+pc+","+pz+","+pt+","+getSliceNumber()+","+mn+","+mx);
                getLut(r,g,b); print("DUP_LUT="+r[0]+","+g[0]+","+b[0]+";"+r[255]+","+g[255]+","+b[255]);
                run("Invert LUT"); getLut(r,g,b);
-               print("INVERTED_LUT="+r[0]+","+g[0]+","+b[0]+";"+r[255]+","+g[255]+","+b[255]);"#,
+               print("INVERTED_LUT="+r[0]+","+g[0]+","+b[0]+";"+r[255]+","+g[255]+","+b[255]);
+               print("PARTIAL_COMPOSITE="+call("tools.oracle.UiProbe.duplicateCurrentStackRange","2,2"));
+               getMinAndMax(mn,mx); print("PARTIAL_RANGE="+mn+","+mx);
+               getLut(r,g,b); print("PARTIAL_LUT="+r[0]+","+g[0]+","+b[0]+";"+r[255]+","+g[255]+","+b[255]);"#,
         )
         .unwrap();
 
@@ -26975,6 +26978,22 @@ fn parity_duplicate_single_channel_composite_stack_preserves_lut() {
         oracle_line(&oracle.stdout, "INVERTED_LUT="),
         "INVERTED_LUT=255,0,0;0,0,0"
     );
+    assert_eq!(
+        oracle_line(&oracle.stdout, "PARTIAL_COMPOSITE="),
+        "PARTIAL_COMPOSITE=false"
+    );
+    assert_eq!(
+        oracle_line(&oracle.stdout, "PARTIAL_LUT="),
+        "PARTIAL_LUT=255,0,0;0,0,0"
+    );
+    let mut partial_range = oracle_line(&oracle.stdout, "PARTIAL_RANGE=")
+        .strip_prefix("PARTIAL_RANGE=")
+        .unwrap()
+        .split(',');
+    let partial_range = DisplayRange {
+        min: partial_range.next().unwrap().parse().unwrap(),
+        max: partial_range.next().unwrap().parse().unwrap(),
+    };
 
     let range = DisplayRange {
         min: 10.0,
@@ -27040,6 +27059,23 @@ fn parity_duplicate_single_channel_composite_stack_preserves_lut() {
     let lut = duplicate.current_display_lut().unwrap();
     assert_eq!((lut.r[0], lut.g[0], lut.b[0]), (255, 0, 0));
     assert_eq!((lut.r[255], lut.g[255], lut.b[255]), (0, 0, 0));
+
+    let partial_duplicate = duplicate
+        .duplicate("single-comp-partial".into(), true, Some((2, 2)))
+        .unwrap();
+    assert!(partial_duplicate.composite_display.is_none());
+    assert_eq!(partial_duplicate.display_range, partial_range);
+    let partial_lut = partial_duplicate
+        .current_display_lut()
+        .expect("partial duplicate must keep its source channel LUT");
+    assert_eq!(
+        (partial_lut.r[0], partial_lut.g[0], partial_lut.b[0]),
+        (255, 0, 0)
+    );
+    assert_eq!(
+        (partial_lut.r[255], partial_lut.g[255], partial_lut.b[255]),
+        (0, 0, 0)
+    );
 }
 
 #[test]
