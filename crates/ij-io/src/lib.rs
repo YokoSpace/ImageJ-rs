@@ -2477,7 +2477,11 @@ pub fn load_tiff(path: impl AsRef<Path>) -> Result<ImageDocument, IoError> {
         y_resolution,
         resolution_unit,
     );
-    apply_metadata(&mut doc, props.as_ref())?;
+    apply_metadata(
+        &mut doc,
+        props.as_ref(),
+        declared_images.is_some() && !first_orientation && !first_compressed,
+    )?;
     apply_imagej_metadata(&mut doc, &first_metadata, le)?;
     // FileOpener keeps unmarked multichannel palettes as processor LUTs.
     let restore_processor_lut = doc.n_channels > 1
@@ -2590,6 +2594,7 @@ fn apply_calibration(
 fn apply_metadata(
     doc: &mut ImageDocument,
     props: Option<&std::collections::BTreeMap<String, String>>,
+    contiguous_stack: bool,
 ) -> Result<(), IoError> {
     if let Some(props) = props {
         if doc.slices.len() > 1 {
@@ -2631,10 +2636,16 @@ fn apply_metadata(
             doc.display_range = auto_display_range(doc);
         }
     }
-    if doc.slices.len() > 1 && doc.display_range.min == doc.display_range.max {
+    let collapsed_byte_range = contiguous_stack
+        && matches!(doc.slices[0], PixelPlane::Gray8(_) | PixelPlane::Color256 { .. })
+        && ij_core::java_round_to_i32(doc.display_range.min)
+            == ij_core::java_round_to_i32(doc.display_range.max);
+    if doc.slices.len() > 1
+        && (doc.display_range.min == doc.display_range.max || collapsed_byte_range)
+    {
         // FileOpener.openStack calls setStackDisplayRange when the first
-        // processor's min equals its max, including a stored equal range such
-        // as min=5/max=5 (FileOpener.java 300-332).
+        // processor's min equals its max, after ByteProcessor rounds the
+        // stored bounds (FileOpener.java 300-332).
         doc.display_range = stack_display_range(doc);
     }
     if let Some(props) = props {

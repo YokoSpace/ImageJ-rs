@@ -27340,31 +27340,40 @@ fn parity_plain_tiff_color_lut_to_8bit_matches_java() {
         g: vec![0; 256],
         b: vec![0; 256],
     };
-    for (name, lut) in [
-        ("red", red.clone()),
-        ("inverted-red", red.inverted()),
-        ("alternating", alternating),
+    let full_range = DisplayRange { min: 0.0, max: 255.0 };
+    for (name, lut, range) in [
+        ("red", red.clone(), full_range),
+        ("inverted-red", red.inverted(), full_range),
+        ("alternating", alternating.clone(), full_range),
+        ("collapsed-range", alternating, DisplayRange { min: 100.1, max: 100.4 }),
     ] {
         let mut source = ImageDocument::new_hyperstack(
             name,
-            4,
+            6,
             1,
-            vec![PixelPlane::Gray8(vec![0, 1, 128, 255]); 2],
+            vec![PixelPlane::Gray8(vec![0, 1, 101, 102, 128, 255]); 2],
             2,
             1,
             1,
         )
         .unwrap();
         source.display_lut = Some(lut);
+        source.set_display_range(range);
         let path = directory.path().join(format!("{name}.tif"));
         save_tiff(&path, &source).unwrap();
         let oracle = bridge.eval_macro(&format!(
-            "open(\"{}\"); run(\"8-bit\"); getLut(r,g,b); for(i=0;i<256;i++)print(\"LUT\"+i+\"=\"+r[i]+\",\"+g[i]+\",\"+b[i]); for(s=1;s<=nSlices;s++){{setSlice(s); for(x=0;x<4;x++)print(\"P\"+s+\"_\"+x+\"=\"+getPixel(x,0));}}",
+            "open(\"{}\"); getMinAndMax(mn,mx); print(\"RANGE=\"+mn+\",\"+mx); run(\"8-bit\"); getLut(r,g,b); for(i=0;i<256;i++)print(\"LUT\"+i+\"=\"+r[i]+\",\"+g[i]+\",\"+b[i]); for(s=1;s<=nSlices;s++){{setSlice(s); for(x=0;x<6;x++)print(\"P\"+s+\"_\"+x+\"=\"+getPixel(x,0));}}",
             path.display()
         )).unwrap();
         let mut session = Session::new();
         session.dispatch(Command::OpenTiff { path }).unwrap();
         assert!(session.active_doc().unwrap().composite_display.is_none());
+        let opened_range = session.active_doc().unwrap().display_range;
+        assert_eq!(
+            oracle_line(&oracle.stdout, "RANGE="),
+            format!("RANGE={},{}", opened_range.min, opened_range.max),
+            "{name}"
+        );
         session.dispatch(Command::ConvertTo8Bit).unwrap();
         let converted = session.active_doc().unwrap();
         let grayscale = Lut256::default();
