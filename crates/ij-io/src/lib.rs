@@ -2479,14 +2479,12 @@ pub fn load_tiff(path: impl AsRef<Path>) -> Result<ImageDocument, IoError> {
     );
     apply_metadata(&mut doc, props.as_ref())?;
     apply_imagej_metadata(&mut doc, &first_metadata, le)?;
-    // FileOpener only retains indexed-color samples when 8bitcolor=true.
-    let indexed_composite = doc.composite_display.is_some()
-        && !props.as_ref().is_some_and(|props| {
-            props
-                .get("8bitcolor")
-                .is_some_and(|value| value == "true")
+    // FileOpener keeps unmarked multichannel palettes as processor LUTs.
+    let restore_processor_lut = doc.n_channels > 1
+        && props.as_ref().is_some_and(|props| {
+            !props.get("8bitcolor").is_some_and(|value| value == "true")
         });
-    if indexed_composite {
+    if restore_processor_lut {
         if let Some(processor_lut) = doc.slices.first().and_then(|plane| match plane {
             PixelPlane::Color256 { lut, .. } => Some((**lut).clone()),
             _ => None,

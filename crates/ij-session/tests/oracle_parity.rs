@@ -27299,10 +27299,29 @@ fn parity_plain_multichannel_tiff_retains_shared_lut_across_two_saves() {
             assert!(doc.composite_display.is_none());
             assert_eq!(doc.current_display_lut(), Some(&expected_lut));
             let oracle = bridge.eval_macro(&format!(
-                "open(\"{}\"); getDimensions(w,h,c,z,t); getLut(r,g,b); print(\"PLAIN=\"+is(\"composite\")+\",\"+c+\",\"+z+\",\"+t+\",\"+r[0]+\",\"+g[0]+\",\"+b[0]+\",\"+r[255]+\",\"+g[255]+\",\"+b[255]);",
+                "open(\"{}\"); getDimensions(w,h,c,z,t); getLut(r,g,b); print(\"PLAIN=\"+is(\"composite\")+\",\"+c+\",\"+z+\",\"+t+\",\"+r[0]+\",\"+g[0]+\",\"+b[0]+\",\"+r[255]+\",\"+g[255]+\",\"+b[255]); if(bitDepth==8){{run(\"8-bit\"); for(s=1;s<=nSlices;s++){{setSlice(s); print(\"PIXELS\"+s+\"=\"+getPixel(0,0)+\",\"+getPixel(1,0)+\",\"+getPixel(2,0));}}}}",
                 path.display()
             )).unwrap();
             assert_eq!(oracle_line(&oracle.stdout, "PLAIN="), "PLAIN=0,2,2,1,255,255,255,0,0,0");
+            if name == "8" {
+                let mut session = Session::new();
+                session.insert_doc(doc.clone());
+                session.dispatch(Command::ConvertTo8Bit).unwrap();
+                for (index, plane) in session.active_doc().unwrap().slices.iter().enumerate() {
+                    let PixelPlane::Gray8(pixels) = plane else {
+                        panic!("8-bit conversion must produce Gray8 planes");
+                    };
+                    let prefix = format!("PIXELS{}=", index + 1);
+                    let expected: Vec<u8> = oracle_line(&oracle.stdout, &prefix)
+                        .strip_prefix(&prefix)
+                        .unwrap()
+                        .split(',')
+                        .map(|value| value.parse().unwrap())
+                        .collect();
+                    assert_eq!(pixels, &expected, "round {round}, plane {index}");
+                }
+                assert!(doc.slices.iter().all(|plane| matches!(plane, PixelPlane::Gray8(_))));
+            }
         }
     }
 }
