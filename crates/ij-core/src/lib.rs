@@ -2836,6 +2836,35 @@ impl ImageDocument {
         self.clear_snapshot();
 
         let current = self.current_slice_index();
+        if self.composite_display.is_none() && matches!(self.plane(), PixelPlane::Gray8(_)) {
+            if let Some(lut) = self.display_lut.as_ref().filter(|lut| lut.is_color()) {
+                // StackConverter.java 33-44 distinguishes display pseudocolor
+                // from colors that must be converted into pixel intensities.
+                if is_pseudo_color_lut(lut) {
+                    let gray = Lut256::default();
+                    self.display_lut = Some(if lut.is_inverted() { gray.inverted() } else { gray });
+                    self.byte_lut_unscaled = true;
+                } else {
+                    let table = byte_display_rgb_table(
+                        lut,
+                        f64::from(java_round_to_i32(self.display_range.min)),
+                        f64::from(java_round_to_i32(self.display_range.max)),
+                    );
+                    for plane in &mut self.slices {
+                        if let PixelPlane::Gray8(pixels) = plane {
+                            for pixel in pixels {
+                                *pixel = rgb_to_byte(table[usize::from(*pixel)]);
+                            }
+                        }
+                    }
+                    self.display_lut = None;
+                    self.display_range = DisplayRange { min: 0.0, max: 255.0 };
+                    self.byte_lut_unscaled = false;
+                }
+                self.byte_lut_range = None;
+                return;
+            }
+        }
         let color256 = matches!(self.slices[current], PixelPlane::Color256 { .. });
         if color256 && self.composite_display.is_none() {
             self.byte_lut_unscaled = false;

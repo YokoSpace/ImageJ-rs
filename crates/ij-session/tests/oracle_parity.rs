@@ -27326,6 +27326,76 @@ fn parity_plain_multichannel_tiff_retains_shared_lut_across_two_saves() {
     }
 }
 
+#[test]
+fn parity_plain_tiff_color_lut_to_8bit_matches_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let red = Lut256 {
+        r: (0..=255).collect(),
+        g: vec![0; 256],
+        b: vec![0; 256],
+    };
+    let alternating = Lut256 {
+        r: (0..256).map(|index| if index % 2 == 0 { 0 } else { 255 }).collect(),
+        g: vec![0; 256],
+        b: vec![0; 256],
+    };
+    for (name, lut) in [
+        ("red", red.clone()),
+        ("inverted-red", red.inverted()),
+        ("alternating", alternating),
+    ] {
+        let mut source = ImageDocument::new_hyperstack(
+            name,
+            4,
+            1,
+            vec![PixelPlane::Gray8(vec![0, 1, 128, 255]); 2],
+            2,
+            1,
+            1,
+        )
+        .unwrap();
+        source.display_lut = Some(lut);
+        let path = directory.path().join(format!("{name}.tif"));
+        save_tiff(&path, &source).unwrap();
+        let oracle = bridge.eval_macro(&format!(
+            "open(\"{}\"); run(\"8-bit\"); getLut(r,g,b); for(i=0;i<256;i++)print(\"LUT\"+i+\"=\"+r[i]+\",\"+g[i]+\",\"+b[i]); for(s=1;s<=nSlices;s++){{setSlice(s); for(x=0;x<4;x++)print(\"P\"+s+\"_\"+x+\"=\"+getPixel(x,0));}}",
+            path.display()
+        )).unwrap();
+        let mut session = Session::new();
+        session.dispatch(Command::OpenTiff { path }).unwrap();
+        assert!(session.active_doc().unwrap().composite_display.is_none());
+        session.dispatch(Command::ConvertTo8Bit).unwrap();
+        let converted = session.active_doc().unwrap();
+        let grayscale = Lut256::default();
+        let actual_lut = converted.current_display_lut().unwrap_or(&grayscale);
+        for index in 0..256 {
+            let prefix = format!("LUT{index}=");
+            assert_eq!(
+                oracle_line(&oracle.stdout, &prefix),
+                format!(
+                    "{prefix}{},{},{}",
+                    actual_lut.r[index], actual_lut.g[index], actual_lut.b[index]
+                ),
+                "{name}"
+            );
+        }
+        for (slice, plane) in converted.slices.iter().enumerate() {
+            let PixelPlane::Gray8(pixels) = plane else {
+                panic!("expected Gray8 after conversion");
+            };
+            for (x, pixel) in pixels.iter().enumerate() {
+                let prefix = format!("P{}_{x}=", slice + 1);
+                assert_eq!(
+                    oracle_line(&oracle.stdout, &prefix),
+                    format!("{prefix}{pixel}"),
+                    "{name}"
+                );
+            }
+        }
+    }
+}
+
 fn composite_tiff_probe(path: &std::path::Path, label: &str) -> String {
     format!(
         "open(\"{}\"); getDimensions(w,h,c,z,t); print(\"{label}OPEN comp=\"+is(\"composite\")+\" dim=\"+c+\",\"+z+\",\"+t+\" modeprop=\"+Property.get(\"CompositeProjection\")); for(ch=1;ch<=c;ch++){{Stack.setChannel(ch); getLut(r,g,b); getMinAndMax(mn,mx); print(\"{label}C\"+ch+\" lut=\"+r[0]+\",\"+g[0]+\",\"+b[0]+\";\"+r[255]+\",\"+g[255]+\",\"+b[255]+\" inv=\"+is(\"Inverting LUT\")+\" range=\"+mn+\",\"+mx);}}",
