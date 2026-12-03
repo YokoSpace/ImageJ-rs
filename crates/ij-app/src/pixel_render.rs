@@ -13,8 +13,8 @@ pub fn plane_to_rgba(
 }
 
 /// LUT-aware variant used for document rendering. `display_lut` is the
-/// document-level processor LUT for grayscale planes; indexed-color planes
-/// always use the LUT stored in the plane itself.
+/// document-level processor LUT for grayscale planes and overrides the
+/// plane's LUT for indexed-color planes when present.
 pub fn plane_to_rgba_with_lut(
     plane: &PixelPlane,
     width: u32,
@@ -57,6 +57,7 @@ pub fn plane_to_rgba_with_lut(
             }
         }
         PixelPlane::Color256 { pixels, lut } => {
+            let lut = display_lut.unwrap_or(lut);
             let has_lut = lut.r.len() == 256 && lut.g.len() == 256 && lut.b.len() == 256;
             for (i, &p) in pixels.iter().take(count).enumerate() {
                 let off = i * 4;

@@ -1492,10 +1492,13 @@ fn image_description(doc: &ImageDocument) -> Result<Option<String>, IoError> {
             doc.display_range.min, doc.display_range.max
         )));
     }
-    // FileOpener treats a stored 0/0 range as "not set" (FileOpener.java
-    // 452-463). That is only lossless when the image-derived range is also
-    // 0/0 (an all-zero 16/32-bit image).
-    if doc.display_range.min == 0.0 && doc.display_range.max == 0.0 {
+    // FileOpener treats an ordinary stored 0/0 range as "not set"
+    // (FileOpener.java 452-463). Composite TIFFs retain per-channel 0/0 ranges
+    // in the LUT metadata (FileSaver.java 264-280, CompositeImage.java 152-176).
+    if doc.composite_display.is_none()
+        && doc.display_range.min == 0.0
+        && doc.display_range.max == 0.0
+    {
         let data_range = match first_plane {
             PixelPlane::Gray16(_) | PixelPlane::Gray32(_) => Some(auto_display_range(doc)),
             _ => None,

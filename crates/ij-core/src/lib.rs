@@ -1664,6 +1664,8 @@ pub struct ImageDocument {
     /// One-based (channel, slice, frame) (ImagePlus.position).
     pub position: [u32; 3],
     pub display_range: DisplayRange,
+    #[serde(default)]
+    pub byte_lut_unscaled: bool,
     /// Display LUT for grayscale planes. `None` is ImageJ's default ascending
     /// grayscale LUT; indexed-color planes carry their LUT in `PixelPlane`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1691,6 +1693,8 @@ pub struct ImageDocument {
     /// Original processor range saved for TYPE_CONVERSION undo only.
     #[serde(default)]
     pub snapshot_display_range: Option<DisplayRange>,
+    #[serde(default)]
+    pub snapshot_byte_lut_unscaled: bool,
 }
 
 impl ImageDocument {
@@ -1751,6 +1755,7 @@ impl ImageDocument {
             current_slice: 1,
             position: [1, 1, 1],
             display_range,
+            byte_lut_unscaled: false,
             display_lut: None,
             composite_projection: None,
             composite_display: None,
@@ -1760,6 +1765,7 @@ impl ImageDocument {
             snapshot: None,
             snapshot_dimensions: None,
             snapshot_display_range: None,
+            snapshot_byte_lut_unscaled: false,
         })
     }
 
@@ -2054,6 +2060,7 @@ impl ImageDocument {
     /// CompositeImage.setDisplayRange writes both the current processor range
     /// and the current channel LUT range (CompositeImage.java 678-686).
     pub fn set_display_range(&mut self, range: DisplayRange) {
+        self.byte_lut_unscaled = false;
         self.display_range = range;
         let current = self.get_channel();
         if let Some(composite) = &mut self.composite_display {
@@ -2061,6 +2068,20 @@ impl ImageDocument {
             if let Some(channel) = composite.channels.get_mut((channel - 1) as usize) {
                 channel.display_range = range;
             }
+        }
+    }
+
+    pub fn rendering_display_range(&self) -> DisplayRange {
+        if self.byte_lut_unscaled
+            && self.composite_display.is_none()
+            && matches!(self.plane(), PixelPlane::Gray8(_) | PixelPlane::Color256 { .. })
+        {
+            DisplayRange {
+                min: 0.0,
+                max: 255.0,
+            }
+        } else {
+            self.display_range
         }
     }
 
@@ -2097,8 +2118,7 @@ impl ImageDocument {
         if changed {
             // ImagePlus.setSlice swaps in different stack pixels and calls
             // ip.setSnapshotPixels(null) (ImagePlus.java 1997-1999).
-            self.snapshot = None;
-            self.snapshot_display_range = None;
+            self.clear_snapshot();
         }
         self.sync_composite_display_range();
     }
@@ -2130,8 +2150,7 @@ impl ImageDocument {
         // ImagePlus.setSlice calls ip.setSnapshotPixels(null) when it switches
         // processors, so Undo no longer has a snapshot (ImagePlus.java
         // 1997-1999).
-        self.snapshot = None;
-        self.snapshot_display_range = None;
+        self.clear_snapshot();
         Ok(())
     }
 
@@ -2330,9 +2349,7 @@ impl ImageDocument {
         if self.stack_size() == 1 {
             self.save_snapshot();
         } else {
-            self.snapshot = None;
-            self.snapshot_dimensions = None;
-            self.snapshot_display_range = None;
+            self.clear_snapshot();
         }
 
         let source_width = self.width;
@@ -2383,6 +2400,9 @@ impl ImageDocument {
         slice_range: Option<(u32, u32)>,
     ) -> Result<ImageDocument, CoreError> {
         let stack_size = self.stack_size() as u32;
+        let unscaled_byte_copy = self.byte_lut_unscaled
+            && self.composite_display.is_none()
+            && matches!(self.plane(), PixelPlane::Gray8(_) | PixelPlane::Color256 { .. });
 
         // Duplicator.cropRoi (Duplicator.java 675-693) intersects an
         // out-of-bounds selection with the image; a non-rectangular result
@@ -2513,6 +2533,11 @@ impl ImageDocument {
                     1,
                 )
             };
+        let full_stack_duplicate = duplicate_stack
+            && planes.len() == stack_size as usize
+            && n_channels == self.n_channels
+            && n_slices == self.n_slices
+            && n_frames == self.n_frames;
 
         let (width, height) = match crop_rect {
             Some((_, _, width, height)) => (width, height),
@@ -2533,12 +2558,22 @@ impl ImageDocument {
         // 2649-2654, ByteProcessor.java 136-143, ShortProcessor.java 183-188).
         doc.calibration = self.calibration.clone();
         doc.display_range = self.display_range;
+        doc.byte_lut_unscaled = self.byte_lut_unscaled;
+        if unscaled_byte_copy {
+            doc.byte_lut_unscaled = false;
+            if !duplicate_stack || stack_size == 1 {
+                doc.display_range = DisplayRange {
+                    min: 0.0,
+                    max: 255.0,
+                };
+            }
+        }
         doc.display_lut = self.display_lut.clone();
         doc.composite_projection = self.composite_projection;
         if let Some(composite) = &self.composite_display {
-            if n_channels == self.n_channels && n_channels > 1 {
+            if n_channels == self.n_channels && (n_channels > 1 || full_stack_duplicate) {
                 doc.composite_display = Some(composite.clone());
-            } else if n_channels == 1 && !duplicate_stack {
+            } else if n_channels == 1 {
                 let channel = self.get_channel().min(composite.channels.len() as u32).max(1);
                 if let Some(channel) = composite.channels.get((channel - 1) as usize) {
                     doc.display_range = channel.display_range;
@@ -2549,9 +2584,7 @@ impl ImageDocument {
         }
         doc.roi = relocated_roi;
         doc.threshold = None;
-        if current_slice != 1 {
-            doc.set_slice(current_slice as i32)?;
-        }
+        doc.set_position_from_index(current_slice as i32)?;
         Ok(doc)
     }
 
@@ -2636,6 +2669,7 @@ impl ImageDocument {
         };
         self.slices[0] = converted;
         if new_processor {
+            self.byte_lut_unscaled = false;
             self.snapshot_display_range = Some(self.display_range);
             // A new ByteProcessor starts with the default 0..255 range.
             self.display_range = DisplayRange {
@@ -2648,13 +2682,12 @@ impl ImageDocument {
     fn convert_stack_to_8bit(&mut self) {
         // A whole-stack type conversion does not create an Undo buffer, and
         // ImageJ's Undo is a no-op afterwards (measured with the 1.54u oracle).
-        self.snapshot = None;
-        self.snapshot_dimensions = None;
-        self.snapshot_display_range = None;
+        self.clear_snapshot();
 
         let current = self.current_slice_index();
         let color256 = matches!(self.slices[current], PixelPlane::Color256 { .. });
         if color256 {
+            self.byte_lut_unscaled = false;
             // StackConverter.java 40-44 sends COLOR_256 stacks to
             // convertRGBToGray8 (93-122), even when the LUT is pseudo-color.
             for plane in &mut self.slices {
@@ -2686,6 +2719,15 @@ impl ImageDocument {
             .slices
             .iter()
             .all(|plane| matches!(plane, PixelPlane::Gray8(_)));
+        let preserves_unscaled_lut = self.byte_lut_unscaled
+            && self.composite_display.is_none()
+            && all_gray8
+            && self
+                .current_display_lut()
+                .is_some_and(|lut| lut.is_color() && is_pseudo_color_lut(lut));
+        if !preserves_unscaled_lut {
+            self.byte_lut_unscaled = false;
+        }
         self.slices = self
             .slices
             .iter()
@@ -2784,6 +2826,7 @@ impl ImageDocument {
             ),
             PixelPlane::Color256 { .. } => unreachable!("COLOR_256 was rejected above"),
         };
+        self.byte_lut_unscaled = false;
         self.slices[0] = converted;
         // `imp.setProcessor` installs a fresh ShortProcessor whose range is
         // computed lazily from the new pixels (ShortProcessor.java 70-87), so
@@ -2816,9 +2859,8 @@ impl ImageDocument {
             return Err(CoreError::InvalidOperation("Unsupported conversion"));
         }
         // A whole-stack type conversion does not create an Undo buffer.
-        self.snapshot = None;
-        self.snapshot_dimensions = None;
-        self.snapshot_display_range = None;
+        self.clear_snapshot();
+        self.byte_lut_unscaled = false;
 
         // StackConverter.java 167 only scales a GRAY32 stack; GRAY8 stacks
         // keep their 0..=255 values (convertByteToShort ignores the scale).
@@ -2924,6 +2966,7 @@ impl ImageDocument {
         };
         let converted_range =
             range_after_float_conversion(&self.slices[0], &converted, self.display_range);
+        self.byte_lut_unscaled = false;
         self.slices[0] = converted;
         // ImageConverter.java 188 restores the original display range via
         // IJ.setMinAndMax(imp, min, max).
@@ -2952,9 +2995,8 @@ impl ImageDocument {
             return Err(CoreError::InvalidOperation("Unsupported conversion"));
         }
         // A whole-stack type conversion does not create an Undo buffer.
-        self.snapshot = None;
-        self.snapshot_dimensions = None;
-        self.snapshot_display_range = None;
+        self.clear_snapshot();
+        self.byte_lut_unscaled = false;
 
         let source_plane = self.slices[current].clone();
         self.slices = self
@@ -2998,20 +3040,24 @@ impl ImageDocument {
     /// reproduced; an inverting LUT on those types is not representable. An
     /// inverting LUT on a `Color256` plane is representable and honored.
     pub fn convert_to_rgb(&mut self) {
+        let is_stack = self.slices.len() > 1;
+        let mut range = if is_stack {
+            self.display_range
+        } else {
+            self.rendering_display_range()
+        };
         // Converter.java 55-56 resets the threshold before converting.
         self.threshold = None;
-        let is_stack = self.slices.len() > 1;
         if is_stack {
             // A whole-stack type conversion does not create an Undo buffer.
-            self.snapshot = None;
-            self.snapshot_dimensions = None;
-            self.snapshot_display_range = None;
+            self.clear_snapshot();
         } else {
             // Undo.setup(Undo.TYPE_CONVERSION, imp) runs for single images
             // only (Converter.java 100-101), even when the conversion is a
             // no-op.
             self.save_snapshot();
         }
+        self.byte_lut_unscaled = false;
         // ImageConverter.java 193-194 and ImageProcessor.convertToRGB leave
         // RGB planes alone.
         if self
@@ -3023,7 +3069,6 @@ impl ImageDocument {
         }
 
         let current = self.current_slice_index();
-        let mut range = self.display_range;
         if let PixelPlane::Gray32(pixels) = &self.slices[current] {
             // FloatProcessor.setMinAndMax treats 0/0 as resetMinAndMax
             // (FloatProcessor.java 124-129); the stack reads the range from the
@@ -3048,9 +3093,17 @@ impl ImageDocument {
         };
     }
 
+    fn clear_snapshot(&mut self) {
+        self.snapshot = None;
+        self.snapshot_dimensions = None;
+        self.snapshot_display_range = None;
+        self.snapshot_byte_lut_unscaled = false;
+    }
+
     pub fn save_snapshot(&mut self) {
         self.snapshot = Some(self.slices.clone());
         self.snapshot_dimensions = Some((self.width, self.height));
+        self.snapshot_byte_lut_unscaled = self.byte_lut_unscaled;
         self.snapshot_display_range = None;
     }
 
@@ -3067,6 +3120,7 @@ impl ImageDocument {
             let expected = (dimensions.0 as usize).saturating_mul(dimensions.1 as usize);
             if prev.iter().any(|plane| plane.len() != expected) {
                 self.snapshot_display_range = None;
+                self.snapshot_byte_lut_unscaled = false;
                 return false;
             }
             self.slices = prev;
@@ -3074,12 +3128,15 @@ impl ImageDocument {
             self.height = dimensions.1;
             if let Some(display_range) = self.snapshot_display_range.take() {
                 self.display_range = display_range;
+                self.byte_lut_unscaled = self.snapshot_byte_lut_unscaled;
             }
+            self.snapshot_byte_lut_unscaled = false;
             let size = self.slices.len().max(1) as u32;
             self.current_slice = self.current_slice.clamp(1, size);
             true
         } else {
             self.snapshot_display_range = None;
+            self.snapshot_byte_lut_unscaled = false;
             false
         }
     }
@@ -3161,9 +3218,7 @@ impl ImageDocument {
         }
         // A rotation changes the image dimensions, so any pending snapshot no
         // longer describes this document.
-        self.snapshot = None;
-        self.snapshot_dimensions = None;
-        self.snapshot_display_range = None;
+        self.clear_snapshot();
     }
 
     /// True when the active selection covers the whole image, which is the
@@ -3204,9 +3259,7 @@ impl ImageDocument {
         for index in indices {
             transform(&mut self.slices[index], width, height, bounds);
         }
-        self.snapshot = None;
-        self.snapshot_dimensions = None;
-        self.snapshot_display_range = None;
+        self.clear_snapshot();
     }
 
     /// Inverts the current display LUT without changing pixels, matching
@@ -3233,6 +3286,7 @@ impl ImageDocument {
             composite.custom_luts = true;
             return Ok(());
         }
+        self.byte_lut_unscaled = false;
         match &self.slices[index] {
             PixelPlane::ColorRgb(_) => unreachable!("RGB rejected above"),
             PixelPlane::Color256 { .. } => {
@@ -3260,6 +3314,10 @@ impl ImageDocument {
         if matches!(self.slices[index], PixelPlane::ColorRgb(_)) {
             return Err(CoreError::InvalidOperation("Non-RGB image expected"));
         }
+        let byte_plane = matches!(
+            self.slices[index],
+            PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }
+        );
 
         if let Some(composite) = &mut self.composite_display {
             for channel in &mut composite.channels {
@@ -3285,6 +3343,10 @@ impl ImageDocument {
             }
         }
 
+        self.byte_lut_unscaled = self.composite_display.is_none() && byte_plane;
+        if self.n_channels > 1 {
+            self.clear_snapshot();
+        }
         self.set_position(1, self.get_slice() as i32, self.get_frame() as i32);
         let inverted = if let Some(composite) = &self.composite_display {
             composite
@@ -3355,8 +3417,7 @@ impl ImageDocument {
     /// one-plane image keeps a snapshot and remains undoable.
     pub fn invert_stack(&mut self) {
         if self.slices.len() > 1 {
-            self.snapshot = None;
-            self.snapshot_display_range = None;
+            self.clear_snapshot();
         } else {
             self.save_snapshot();
         }
@@ -3510,9 +3571,7 @@ impl ImageDocument {
         self.slices = processed;
         self.current_slice = selected;
         if stack_size > 1 {
-            self.snapshot = None;
-            self.snapshot_dimensions = None;
-            self.snapshot_display_range = None;
+            self.clear_snapshot();
         }
         result
     }
