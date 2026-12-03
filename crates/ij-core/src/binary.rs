@@ -168,6 +168,8 @@ impl ImageDocument {
         self.snapshot = None;
         self.snapshot_dimensions = None;
         self.snapshot_display_range = None;
+        self.snapshot_byte_lut_unscaled = None;
+        self.snapshot_lut = None;
 
         if use_local {
             self.convert_stack_to_binary_slice_local(method, dark_background)
@@ -320,7 +322,7 @@ impl ImageDocument {
                         256.0 / ((max as i64 - min as i64) + 1) as f64;
                     pixels
                         .iter()
-                        .map(|&p| crate::short_to_byte(p, min as i32, scale))
+                        .map(|&p| crate::short_to_byte(p, min as i32, scale, 255))
                         .collect::<Vec<u8>>()
                 }
                 PixelPlane::Gray32(_) => {
@@ -481,7 +483,7 @@ fn short_float_thresholds(
             let histogram = byte_histogram_256(
                 pixels
                     .iter()
-                    .map(|&p| crate::short_to_byte(p, min, scale)),
+                    .map(|&p| crate::short_to_byte(p, min, scale, 255)),
             );
             let (lo255, hi255) = isodata2_threshold(&histogram);
             let (min_f, max_f) = (min as f64, max as f64);

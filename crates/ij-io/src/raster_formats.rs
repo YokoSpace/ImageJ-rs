@@ -106,6 +106,11 @@ fn rgb_bytes_to_pixels(raw: &[u8]) -> Vec<u32> {
 }
 
 fn current_plane(doc: &ImageDocument) -> Result<&PixelPlane, IoError> {
+    if doc.composite_display.is_some() {
+        return Err(IoError::UnsupportedFormat(
+            "PNG/JPEG export of composite images is unsupported".into(),
+        ));
+    }
     let count = (doc.width as usize)
         .checked_mul(doc.height as usize)
         .ok_or_else(|| IoError::InvalidImage("image dimensions overflow".into()))?;

@@ -101,6 +101,128 @@ fn gray8_display_range_scaling() {
 }
 
 #[test]
+fn composite_first_plane_duplicate_matches_java() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let oracle = bridge.eval_macro(
+        "newImage(\"source\",\"8-bit color-mode\",1,1,2,1,1); setPixel(0,0,64); setMinAndMax(64,192); call(\"tools.oracle.UiProbe.duplicateCurrentFullStack\",\"\"); print(\"COPY_RGB=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); getMinAndMax(mn,mx); print(\"COPY_RANGE=\"+mn+\",\"+mx); Stack.setChannel(2); Stack.setChannel(1); print(\"MOVED_RGB=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); getMinAndMax(mn,mx); print(\"MOVED_RANGE=\"+mn+\",\"+mx);"
+    )
+    .unwrap();
+    let mut source = ImageDocument::new_hyperstack(
+        "source",
+        1,
+        1,
+        vec![PixelPlane::Gray8(vec![64]), PixelPlane::Gray8(vec![0])],
+        2,
+        1,
+        1,
+    )
+    .unwrap();
+    source.composite_display = Some(CompositeDisplay::new(
+        2,
+        source.display_range,
+        CompositeDisplayMode::Color,
+    ));
+    source.set_display_range(DisplayRange {
+        min: 64.0,
+        max: 192.0,
+    });
+    let mut copied = source.duplicate("copy".into(), true, None).unwrap();
+    for prefix in ["COPY", "MOVED"] {
+        if prefix == "MOVED" {
+            copied.set_position(2, 1, 1);
+            copied.set_position(1, 1, 1);
+        }
+        assert_eq!(
+            copied.display_range,
+            parse_oracle_display_range(&oracle.stdout, &format!("{prefix}_RANGE="))
+        );
+        let rgb_prefix = format!("{prefix}_RGB=");
+        let expected = oracle_line(&oracle.stdout, &rgb_prefix)
+            .strip_prefix(&rgb_prefix)
+            .unwrap();
+        assert_eq!(rendered_rgb(&copied), parse_rgb_triplets(expected));
+    }
+}
+
+#[test]
+fn composite_byte_zero_range_duplicate_matches_java() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (mode_name, mode) in [
+        ("color", CompositeDisplayMode::Color),
+        ("grayscale", CompositeDisplayMode::Grayscale),
+    ] {
+        for operation in ["", "Invert LUT", "Invert LUTs"] {
+            let macro_operation = if operation.is_empty() {
+                String::new()
+            } else {
+                format!("run(\"{operation}\");")
+            };
+            let oracle = bridge.eval_macro(&format!(
+                "newImage(\"source\",\"8-bit {mode_name}-mode\",1,1,2,1,1); Stack.setChannel(2); setMinAndMax(64,192); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); Stack.setChannel(1); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); setPixel(0,0,96); setMinAndMax(0,0); call(\"tools.oracle.UiProbe.duplicateCurrentFullStack\",\"\"); {macro_operation} for(i=0;i<2;i++){{if(i==1){{Stack.setChannel(2); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); Stack.setChannel(1);}} print(\"RGB\"+i+\"=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); print(\"RANGE\"+i+\"=\"+call(\"tools.oracle.UiProbe.processorDisplayRange\",\"\"));}} call(\"tools.oracle.UiProbe.applyBrightnessContrast\",\"\"); print(\"APPLIED=\"+getPixel(0,0));"
+            ))
+            .unwrap();
+            let mut source = ImageDocument::new_hyperstack(
+                "source",
+                1,
+                1,
+                vec![PixelPlane::Gray8(vec![96]), PixelPlane::Gray8(vec![0])],
+                2,
+                1,
+                1,
+            )
+            .unwrap();
+            source.composite_display = Some(CompositeDisplay::new(2, source.display_range, mode));
+            source.set_position(2, 1, 1);
+            source.set_display_range(DisplayRange {
+                min: 64.0,
+                max: 192.0,
+            });
+            source.set_position(1, 1, 1);
+            source.set_display_range(DisplayRange { min: 0.0, max: 0.0 });
+            let mut copied = source.duplicate("copy".into(), true, None).unwrap();
+            match operation {
+                "Invert LUT" => copied.invert_lut().unwrap(),
+                "Invert LUTs" => copied.invert_luts().unwrap(),
+                _ => {}
+            }
+            for index in 0..2 {
+                if index == 1 {
+                    copied.set_position(2, 1, 1);
+                    copied.set_position(1, 1, 1);
+                }
+                assert_eq!(
+                    copied.display_range,
+                    parse_oracle_display_range(&oracle.stdout, &format!("RANGE{index}=")),
+                    "{mode_name} {operation}"
+                );
+                let prefix = format!("RGB{index}=");
+                let expected = oracle_line(&oracle.stdout, &prefix)
+                    .strip_prefix(&prefix)
+                    .unwrap();
+                assert_eq!(
+                    rendered_rgb(&copied),
+                    parse_rgb_triplets(expected),
+                    "{mode_name} {operation} index={index} range={:?}",
+                    copied.display_range
+                );
+            }
+            let mut session = Session::new();
+            let id = session.insert_doc(copied);
+            session.dispatch(Command::ApplyDisplayLut).unwrap();
+            let PixelPlane::Gray8(pixels) = session.get_image(id).unwrap().plane() else {
+                panic!("expected Gray8");
+            };
+            assert_eq!(
+                oracle_line(&oracle.stdout, "APPLIED="),
+                format!("APPLIED={}", pixels[0])
+            );
+        }
+    }
+}
+
+#[test]
 fn invert_luts_byte_contrast_rendering_matches_java() {
     let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
     let oracle = bridge
@@ -165,7 +287,10 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
                print("UNDO32_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
                seedSingle("pixel-undo"); run("Invert","slice"); setMinAndMax(64,192); run("Undo");
                print("PIXEL_UNDO_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
-               print("PIXEL_UNDO_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));"#,
+               print("PIXEL_UNDO_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));
+               seedSingle("math-undo"); run("Add...", "value=1"); setMinAndMax(64,192); run("Undo");
+               print("MATH_UNDO_RANGE="+call("tools.oracle.UiProbe.processorDisplayRange",""));
+               print("MATH_UNDO_RGB="+call("tools.oracle.UiProbe.renderedRgb",""));"#,
         )
         .unwrap();
 
@@ -303,7 +428,7 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
         vec![PixelPlane::Gray8(single_pixels.clone())],
         range,
     );
-    rgb_single.convert_to_rgb();
+    rgb_single.convert_to_rgb().unwrap();
     assert_eq!(
         rgb_single.display_range,
         parse_oracle_display_range(&oracle.stdout, "RGB_SINGLE_RANGE=")
@@ -318,7 +443,7 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
     );
 
     let mut rgb_stack = unscaled_doc("rgb-stack", stack_planes.clone(), range);
-    rgb_stack.convert_to_rgb();
+    rgb_stack.convert_to_rgb().unwrap();
     assert_eq!(
         rgb_stack.display_range,
         parse_oracle_display_range(&oracle.stdout, "RGB_STACK1_RANGE=")
@@ -487,6 +612,522 @@ fn invert_luts_byte_contrast_rendering_matches_java() {
                 .unwrap()
         )
     );
+
+    let mut math_session = Session::new();
+    math_session.insert_doc(unscaled_doc("math-undo", vec![PixelPlane::Gray8(vec![32, 64, 192, 224, 0, 255])], range));
+    math_session.dispatch(Command::Math {
+        operation: ij_core::math::MathOperation::Add(1.0),
+        whole_stack: false,
+    }).unwrap();
+    math_session.dispatch(Command::SetDisplayRange { min: range.min, max: range.max }).unwrap();
+    math_session.dispatch(Command::Undo).unwrap();
+    let math_undo = math_session.active_doc().unwrap();
+    assert_eq!(math_undo.display_range, parse_oracle_display_range(&oracle.stdout, "MATH_UNDO_RANGE="));
+    assert_eq!(
+        rendered_rgb(math_undo),
+        parse_rgb_triplets(oracle_line(&oracle.stdout, "MATH_UNDO_RGB=").strip_prefix("MATH_UNDO_RGB=").unwrap())
+    );
+}
+
+#[test]
+fn composite_zero_range_inversion_rendering_matches_java() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode, CompositeProjection};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for operation in ["Invert LUT", "Invert LUTs"] {
+        let oracle = bridge
+            .eval_macro(&format!(
+                "newImage(\"zero\",\"8-bit composite-mode\",2,1,2,1,1); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); Stack.setChannel(2); setMinAndMax(0,0); Stack.setChannel(1); setPixel(0,0,64); setPixel(1,0,96); setMinAndMax(0,0); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); print(\"PRE_RANGE=\"+call(\"tools.oracle.UiProbe.processorDisplayRange\",\"\")); Stack.setActiveChannels(\"10\"); run(\"{operation}\"); Property.set(\"CompositeProjection\",\"Sum\"); print(\"RGB=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));"
+            ))
+            .unwrap();
+        assert_eq!(
+            parse_oracle_display_range(&oracle.stdout, "PRE_RANGE="),
+            DisplayRange {
+                min: 0.0,
+                max: 0.0,
+            },
+            "{operation} Java processor range before LUT inversion",
+        );
+        let mut source = ImageDocument::new_hyperstack(
+            "zero",
+            2,
+            1,
+            vec![
+                PixelPlane::Gray8(vec![64, 96]),
+                PixelPlane::Gray8(vec![0, 0]),
+            ],
+            2,
+            1,
+            1,
+        )
+        .unwrap();
+        source.composite_display = Some(CompositeDisplay::new(
+            2,
+            source.display_range,
+            CompositeDisplayMode::Composite,
+        ));
+        source.set_position(2, 1, 1);
+        source.set_display_range(DisplayRange { min: 0.0, max: 0.0 });
+        source.set_position(1, 1, 1);
+        source.set_display_range(DisplayRange { min: 0.0, max: 0.0 });
+        match operation {
+            "Invert LUT" => source.invert_lut().unwrap(),
+            _ => source.invert_luts().unwrap(),
+        }
+        source.composite_projection = Some(CompositeProjection::Sum);
+        let expected = oracle_line(&oracle.stdout, "RGB=")
+            .strip_prefix("RGB=")
+            .unwrap();
+        assert_eq!(
+            rendered_rgb(&source),
+            parse_rgb_triplets(expected),
+            "{operation}",
+        );
+    }
+}
+
+#[test]
+fn composite_rgb_conversion_rejects_without_modifying_document() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    for channels in [1, 2] {
+        let mut source = ImageDocument::new_hyperstack("composite", 1, 1, vec![PixelPlane::Gray8(vec![128]); channels], channels as u32, 1, 1).unwrap();
+        source.composite_display = Some(CompositeDisplay::new(channels as u32, source.display_range, CompositeDisplayMode::Color));
+        let mut session = Session::new();
+        session.insert_doc(source.clone());
+        let error = session.dispatch(Command::ConvertToRgb).unwrap_err();
+        assert!(error.to_string().contains("composite"));
+        assert_eq!(session.active_doc().unwrap(), &source);
+    }
+}
+
+#[test]
+fn composite_stack_to_images_preserves_channel_display() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    use ij_session::CommandOutcome;
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (name, mode) in [
+        ("color", CompositeDisplayMode::Color),
+        ("composite", CompositeDisplayMode::Composite),
+        ("grayscale", CompositeDisplayMode::Grayscale),
+    ] {
+        for depth in [8, 16, 32] {
+            let oracle = bridge
+                .eval_macro(&format!(
+                    "newImage(\"channels\",\"{depth}-bit {name}-mode\",2,1,2,1,1); for(ch=1;ch<=2;ch++){{Stack.setChannel(ch); setPixel(0,0,64); setPixel(1,0,192);}} Stack.setChannel(1); setMinAndMax(64,192); run(\"Invert LUT\"); Stack.setChannel(2); setMinAndMax(0,0); run(\"Stack to Images\"); for(i=1;i<=2;i++){{selectImage(\"channels-000\"+i); print(\"RGB\"+i+\"=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); print(\"RANGE\"+i+\"=\"+call(\"tools.oracle.UiProbe.processorDisplayRange\",\"\"));}}"
+                ))
+                .unwrap();
+            let plane = match depth {
+                8 => PixelPlane::Gray8(vec![64, 192]),
+                16 => PixelPlane::Gray16(vec![64, 192]),
+                _ => PixelPlane::Gray32(vec![64.0, 192.0]),
+            };
+            let mut source =
+                ImageDocument::new_hyperstack("channels", 2, 1, vec![plane; 2], 2, 1, 1).unwrap();
+            source.composite_display =
+                Some(CompositeDisplay::new(2, source.display_range, mode));
+            source.set_display_range(DisplayRange {
+                min: 64.0,
+                max: 192.0,
+            });
+            source.invert_lut().unwrap();
+            source.set_position(2, 1, 1);
+            source.set_display_range(DisplayRange { min: 0.0, max: 0.0 });
+            let mut session = Session::new();
+            let original = session.insert_doc(source);
+            let CommandOutcome::ImagesOpened(ids) =
+                session.dispatch(Command::StackToImages).unwrap()
+            else {
+                panic!("expected split images");
+            };
+            assert_eq!(ids.len(), 2);
+            assert!(session.get_image(original).is_none());
+            for (index, id) in ids.iter().enumerate() {
+                let doc = session.get_image(*id).unwrap();
+                let prefix = format!("RGB{}=", index + 1);
+                let expected = oracle_line(&oracle.stdout, &prefix)
+                    .strip_prefix(&prefix)
+                    .unwrap();
+                assert_eq!(
+                    rendered_rgb(doc),
+                    parse_rgb_triplets(expected),
+                    "{name} {depth} channel{}",
+                    index + 1,
+                );
+                assert_eq!(
+                    doc.display_range,
+                    parse_oracle_display_range(
+                        &oracle.stdout,
+                        &format!("RANGE{}=", index + 1),
+                    ),
+                );
+                assert!(doc.composite_display.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn noncomposite_invert_luts_tiff_rendering_matches_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let java_path = directory.path().join("java-inverted.tif");
+    let rust_path = directory.path().join("rust-inverted.tif");
+    let oracle = bridge
+        .eval_macro(&format!(
+            "newImage(\"gray\",\"8-bit black\",1,1,1); setPixel(0,0,96); setMinAndMax(64,192); run(\"Invert LUTs\"); print(\"BEFORE=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); saveAs(\"Tiff\",\"{}\"); close(); open(\"{}\"); print(\"AFTER=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));",
+            java_path.display(),
+            java_path.display(),
+        ))
+        .unwrap();
+    let mut source = ImageDocument::new("gray", 1, 1, PixelPlane::Gray8(vec![96])).unwrap();
+    source.set_display_range(DisplayRange {
+        min: 64.0,
+        max: 192.0,
+    });
+    source.invert_luts().unwrap();
+    assert_eq!(
+        oracle_line(&oracle.stdout, "BEFORE="),
+        "BEFORE=159,159,159"
+    );
+    assert_eq!(
+        oracle_line(&oracle.stdout, "AFTER="),
+        "AFTER=191,191,191"
+    );
+    let expected = oracle_line(&oracle.stdout, "BEFORE=")
+        .strip_prefix("BEFORE=")
+        .unwrap();
+    assert_eq!(rendered_rgb(&source), parse_rgb_triplets(expected));
+    ij_io::save_tiff(&rust_path, &source).unwrap();
+    for path in [&java_path, &rust_path] {
+        let loaded = ij_io::load_tiff(path).unwrap();
+        let expected = oracle_line(&oracle.stdout, "AFTER=")
+            .strip_prefix("AFTER=")
+            .unwrap();
+        assert_eq!(rendered_rgb(&loaded), parse_rgb_triplets(expected));
+    }
+}
+
+#[test]
+fn composite_raster_saves_reject_before_replacing_files() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    let mut source = ImageDocument::new_hyperstack("color",1,1,vec![PixelPlane::Gray8(vec![128]);2],2,1,1).unwrap();
+    source.composite_display = Some(CompositeDisplay::new(2,source.display_range,CompositeDisplayMode::Color));
+    source.set_position(2,1,1);
+    let directory = tempfile::tempdir().unwrap();
+    for extension in ["png","jpg"] {
+        let path = directory.path().join(format!("image.{extension}"));
+        for existing in [false,true] {
+            if existing { std::fs::write(&path,b"existing image").unwrap(); }
+            let result = if extension=="png" { ij_io::save_png(&path,&source) } else { ij_io::save_jpeg(&path,&source,95) };
+            assert!(result.unwrap_err().to_string().contains("composite"));
+            if existing {
+                assert_eq!(std::fs::read(&path).unwrap(), b"existing image");
+            } else {
+                assert!(!path.exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn composite_split_fractional_ranges_match_java() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    use ij_session::CommandOutcome;
+
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let cases = [
+        (
+            "byte",
+            8,
+            DisplayRange {
+                min: 63.51,
+                max: 65.49,
+            },
+            vec![
+                PixelPlane::Gray8(vec![64, 65]),
+                PixelPlane::Gray8(vec![0, 0]),
+            ],
+            "newImage(\"fractional\",\"8-bit color-mode\",2,1,2,1,1); Stack.setChannel(1); setPixel(0,0,64); setPixel(1,0,65); setMinAndMax(63.51,65.49); run(\"Stack to Images\"); selectImage(\"fractional-0001\"); print(\"RGB=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); print(\"RANGE=\"+call(\"tools.oracle.UiProbe.processorDisplayRange\",\"\")); run(\"RGB Color\"); print(\"CONVERTED=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"Undo\"); print(\"UNDO=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));",
+        ),
+        (
+            "float",
+            32,
+            DisplayRange {
+                min: 1_000_000.0,
+                max: 1_000_000.09,
+            },
+            vec![
+                PixelPlane::Gray32(vec![1_000_000.0, 1_000_000.0625]),
+                PixelPlane::Gray32(vec![0.0, 0.0]),
+            ],
+            "newImage(\"fractional\",\"32-bit color-mode\",2,1,2,1,1); Stack.setChannel(1); setPixel(0,0,1000000); setPixel(1,0,1000000.0625); setMinAndMax(1000000,1000000.09); run(\"Stack to Images\"); selectImage(\"fractional-0001\"); print(\"RGB=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); print(\"RANGE=\"+call(\"tools.oracle.UiProbe.processorDisplayRange\",\"\"));",
+        ),
+    ];
+    let mut failures = Vec::new();
+
+    for (name, depth, range, planes, java_macro) in cases {
+        let oracle = bridge.eval_macro(java_macro).unwrap();
+        let expected_rgb = parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "RGB=")
+                .strip_prefix("RGB=")
+                .unwrap(),
+        );
+        let expected_range = parse_oracle_display_range(&oracle.stdout, "RANGE=");
+        let known_range = if depth == 8 {
+            DisplayRange {
+                min: 64.0,
+                max: 65.0,
+            }
+        } else {
+            DisplayRange {
+                min: 1_000_000.0,
+                max: 1_000_000.0625,
+            }
+        };
+        assert_eq!(expected_range, known_range, "{name} Java processor range");
+        if depth == 8 {
+            assert_eq!(expected_rgb[1][0], 129, "fractional byte upper pixel");
+        }
+
+        let mut source =
+            ImageDocument::new_hyperstack("fractional", 2, 1, planes, 2, 1, 1).unwrap();
+        source.composite_display = Some(CompositeDisplay::new(
+            2,
+            source.display_range,
+            CompositeDisplayMode::Color,
+        ));
+        source.set_display_range(range);
+        let mut session = Session::new();
+        session.insert_doc(source);
+        let CommandOutcome::ImagesOpened(ids) =
+            session.dispatch(Command::StackToImages).unwrap()
+        else {
+            panic!("expected split images");
+        };
+        let mut output = session.get_image(ids[0]).unwrap().clone();
+        let actual_rgb = rendered_rgb(&output);
+        if actual_rgb != expected_rgb {
+            failures.push(format!(
+                "{name} split RGB: Rust {actual_rgb:?}, Java {expected_rgb:?}"
+            ));
+        }
+        if output.display_range != expected_range {
+            failures.push(format!(
+                "{name} split range: Rust {:?}, Java {expected_range:?}",
+                output.display_range
+            ));
+        }
+
+        if depth == 8 {
+            let expected_converted = parse_rgb_triplets(
+                oracle_line(&oracle.stdout, "CONVERTED=")
+                    .strip_prefix("CONVERTED=")
+                    .unwrap(),
+            );
+            let expected_undo = parse_rgb_triplets(
+                oracle_line(&oracle.stdout, "UNDO=")
+                    .strip_prefix("UNDO=")
+                    .unwrap(),
+            );
+            assert_eq!(expected_undo, expected_rgb, "Java byte conversion Undo");
+            let before = rendered_rgb(&output);
+            output.convert_to_rgb().unwrap();
+            let converted = rendered_rgb(&output);
+            assert!(output.undo(), "byte RGB conversion should be undoable");
+            let undone = rendered_rgb(&output);
+            if converted != expected_converted {
+                failures.push(format!(
+                    "byte RGB conversion: Rust {converted:?}, Java {expected_converted:?}"
+                ));
+            }
+            if undone != expected_undo || undone != before {
+                failures.push(format!(
+                    "byte RGB Undo: Rust {undone:?}, before {before:?}, Java {expected_undo:?}"
+                ));
+            }
+        }
+    }
+
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn short_threshold_preview_matches_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let oracle = bridge
+        .eval_macro(
+            "newImage(\"threshold\",\"16-bit black\",3,1,1); setPixel(0,0,38400); setPixel(1,0,50000); setPixel(2,0,65535); setMinAndMax(0,65535); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); print(\"NORMAL=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); setThreshold(40000,60000); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); print(\"THRESHOLD=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));",
+        )
+        .unwrap();
+    let expected_normal = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "NORMAL=")
+            .strip_prefix("NORMAL=")
+            .unwrap(),
+    );
+    let expected_threshold = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "THRESHOLD=")
+            .strip_prefix("THRESHOLD=")
+            .unwrap(),
+    );
+    assert_eq!(
+        expected_normal,
+        vec![[150, 150, 150], [195, 195, 195], [255, 255, 255]],
+        "normal ShortProcessor scaling",
+    );
+    assert_eq!(
+        expected_threshold,
+        vec![[149, 149, 149], [255, 0, 0], [254, 254, 254]],
+        "threshold ShortProcessor scaling",
+    );
+
+    let mut source = ImageDocument::new(
+        "threshold",
+        3,
+        1,
+        PixelPlane::Gray16(vec![38_400, 50_000, 65_535]),
+    )
+    .unwrap();
+    source.set_display_range(DisplayRange {
+        min: 0.0,
+        max: 65_535.0,
+    });
+    let normal = rendered_rgb(&source);
+    assert_eq!(normal, expected_normal);
+    source.threshold = Some(ThresholdLevels {
+        lower: 40_000.0,
+        upper: 60_000.0,
+    });
+    assert_eq!(rendered_rgb(&source), expected_threshold);
+}
+
+#[test]
+fn rgb_conversion_undo_preserves_display_lut() {
+    use ij_core::{NewImageFill, NewImageType};
+
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (name, type_name, image_type) in [
+        ("white16", "16-bit white", NewImageType::Gray16),
+        ("white32", "32-bit white", NewImageType::Gray32),
+    ] {
+        let oracle = bridge
+            .eval_macro(&format!(
+                "newImage(\"{name}\",\"{type_name}\",1,1,1); print(\"BEFORE=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"RGB Color\"); print(\"CONVERTED=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"Undo\"); print(\"UNDO=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));"
+            ))
+            .unwrap();
+        let expected_before = parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "BEFORE=")
+                .strip_prefix("BEFORE=")
+                .unwrap(),
+        );
+        let expected_converted = parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "CONVERTED=")
+                .strip_prefix("CONVERTED=")
+                .unwrap(),
+        );
+        let expected_undo = parse_rgb_triplets(
+            oracle_line(&oracle.stdout, "UNDO=")
+                .strip_prefix("UNDO=")
+                .unwrap(),
+        );
+        let doc = ImageDocument::new_image(
+            name,
+            image_type,
+            NewImageFill::White,
+            1,
+            1,
+            1,
+            1,
+        )
+        .unwrap();
+        let mut session = Session::new();
+        let id = session.insert_doc(doc);
+        let before = rendered_rgb(session.get_image(id).unwrap());
+        assert_eq!(before, expected_before, "{name} before conversion");
+        session.dispatch(Command::ConvertToRgb).unwrap();
+        assert_eq!(
+            rendered_rgb(session.get_image(id).unwrap()),
+            expected_converted,
+            "{name} RGB conversion",
+        );
+        session.dispatch(Command::Undo).unwrap();
+        assert_eq!(
+            rendered_rgb(session.get_image(id).unwrap()),
+            expected_undo,
+            "{name} RGB conversion Undo",
+        );
+    }
+
+    let range = DisplayRange {
+        min: 64.0,
+        max: 192.0,
+    };
+    let oracle = bridge
+        .eval_macro(
+            "newImage(\"inverted\",\"8-bit black\",1,1,1); setPixel(0,0,96); setMinAndMax(64,192); run(\"Invert LUTs\"); print(\"BEFORE=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"RGB Color\"); print(\"CONVERTED=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"Undo\"); print(\"UNDO=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));",
+        )
+        .unwrap();
+    let expected_before = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "BEFORE=")
+            .strip_prefix("BEFORE=")
+            .unwrap(),
+    );
+    let expected_converted = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "CONVERTED=")
+            .strip_prefix("CONVERTED=")
+            .unwrap(),
+    );
+    let expected_undo = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "UNDO=")
+            .strip_prefix("UNDO=")
+            .unwrap(),
+    );
+    let mut inverted = ImageDocument::new("inverted", 1, 1, PixelPlane::Gray8(vec![96])).unwrap();
+    inverted.set_display_range(range);
+    inverted.invert_luts().unwrap();
+    let mut session = Session::new();
+    let id = session.insert_doc(inverted);
+    assert_eq!(rendered_rgb(session.get_image(id).unwrap()), expected_before);
+    session.dispatch(Command::ConvertToRgb).unwrap();
+    assert_eq!(
+        rendered_rgb(session.get_image(id).unwrap()),
+        expected_converted
+    );
+    session.dispatch(Command::Undo).unwrap();
+    assert_eq!(rendered_rgb(session.get_image(id).unwrap()), expected_undo);
+
+    let oracle = bridge
+        .eval_macro(
+            "newImage(\"none\",\"8-bit black\",1,1,1); setPixel(0,0,96); print(\"BEFORE=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"RGB Color\"); print(\"CONVERTED=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); run(\"Undo\"); print(\"UNDO=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));",
+        )
+        .unwrap();
+    let expected_before = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "BEFORE=")
+            .strip_prefix("BEFORE=")
+            .unwrap(),
+    );
+    let expected_converted = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "CONVERTED=")
+            .strip_prefix("CONVERTED=")
+            .unwrap(),
+    );
+    let expected_undo = parse_rgb_triplets(
+        oracle_line(&oracle.stdout, "UNDO=")
+            .strip_prefix("UNDO=")
+            .unwrap(),
+    );
+    let none_lut = ImageDocument::new("none", 1, 1, PixelPlane::Gray8(vec![96])).unwrap();
+    assert!(none_lut.current_display_lut().is_none());
+    let mut session = Session::new();
+    let id = session.insert_doc(none_lut);
+    assert_eq!(rendered_rgb(session.get_image(id).unwrap()), expected_before);
+    session.dispatch(Command::ConvertToRgb).unwrap();
+    assert_eq!(
+        rendered_rgb(session.get_image(id).unwrap()),
+        expected_converted
+    );
+    session.dispatch(Command::Undo).unwrap();
+    let restored = session.get_image(id).unwrap();
+    assert!(restored.current_display_lut().is_none());
+    assert_eq!(rendered_rgb(restored), expected_undo);
 }
 
 #[test]
@@ -657,6 +1298,12 @@ fn composite_color_tiff_roundtrip_preserves_channel_rgba() {
             image.set_position(saved_channel, 1, 1);
             save_tiff(&path, &image).unwrap();
             let mut reopened = load_tiff(&path).unwrap();
+            assert!(reopened.slices.iter().all(|plane| matches!(plane, PixelPlane::Gray8(_))));
+            let mut before_conversion = image.clone();
+            let mut after_conversion = reopened.clone();
+            before_conversion.convert_to_16bit().unwrap();
+            after_conversion.convert_to_16bit().unwrap();
+            assert_eq!(before_conversion.slices, after_conversion.slices);
             for channel in [1, 2] {
                 image.set_position(channel, 1, 1);
                 reopened.set_position(channel, 1, 1);
@@ -665,6 +1312,113 @@ fn composite_color_tiff_roundtrip_preserves_channel_rgba() {
                     render(&image),
                     "saved channel {saved_channel}, displayed channel {channel}, inverted {inverted}"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn composite_grayscale_tiff_rendering_matches_java() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    for (depth, plane) in [
+        ("8-bit", PixelPlane::Gray8(vec![0, 128, 255])),
+        ("16-bit", PixelPlane::Gray16(vec![0, 128, 255])),
+        ("32-bit", PixelPlane::Gray32(vec![0.0, 128.0, 255.0])),
+    ] {
+        for inverted in [false, true] {
+            let java_path = directory.path().join(format!("java-{depth}-{inverted}.tif"));
+            let rust_path = directory.path().join(format!("rust-{depth}-{inverted}.tif"));
+            let operation = if inverted { "run(\"Invert LUT\");" } else { "" };
+            let oracle = bridge.eval_macro(&format!(
+                "newImage(\"gray\",\"{depth} grayscale-mode\",3,1,2,1,1); for(ch=1;ch<=2;ch++){{Stack.setChannel(ch); setPixel(0,0,0); setPixel(1,0,128); setPixel(2,0,255); setMinAndMax(0,255);}} Stack.setChannel(1); {operation} for(ch=1;ch<=2;ch++){{Stack.setChannel(ch); print(\"BEFORE\"+ch+\"=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));}} saveAs(\"Tiff\",\"{}\"); close(); open(\"{}\"); for(ch=1;ch<=2;ch++){{Stack.setChannel(ch); print(\"AFTER\"+ch+\"=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));}}",
+                java_path.display(), java_path.display()
+            )).unwrap();
+            let mut source = ImageDocument::new_hyperstack("gray", 3, 1, vec![plane.clone(); 2], 2, 1, 1).unwrap();
+            let range = DisplayRange { min: 0.0, max: 255.0 };
+            source.display_range = range;
+            source.composite_display = Some(CompositeDisplay::new(2, range, CompositeDisplayMode::Grayscale));
+            if inverted { source.invert_lut().unwrap(); }
+            for channel in [1, 2] {
+                source.set_position(channel, 1, 1);
+                let prefix = format!("BEFORE{channel}=");
+                assert_eq!(rendered_rgb(&source), parse_rgb_triplets(oracle_line(&oracle.stdout, &prefix).strip_prefix(&prefix).unwrap()), "{depth}, inverted={inverted}, {prefix}");
+            }
+            ij_io::save_tiff(&rust_path, &source).unwrap();
+            for path in [&java_path, &rust_path] {
+                let mut reopened = ij_io::load_tiff(path).unwrap();
+                for channel in [1, 2] {
+                    reopened.set_position(channel, 1, 1);
+                    let prefix = format!("AFTER{channel}=");
+                    assert_eq!(rendered_rgb(&reopened), parse_rgb_triplets(oracle_line(&oracle.stdout, &prefix).strip_prefix(&prefix).unwrap()), "{depth}, inverted={inverted}, {}, {prefix}", path.display());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn composite_apply_contrast_tiff_matches_java() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let java_path = directory.path().join("java-apply.tif");
+    let rust_path = directory.path().join("rust-apply.tif");
+    let oracle = bridge.eval_macro(&format!(
+        "newImage(\"apply\",\"8-bit color-mode\",3,1,2,1,1); Stack.setChannel(1); setPixel(0,0,50); setPixel(1,0,75); setPixel(2,0,150); setMinAndMax(50,150); print(\"RANGE=\"+call(\"tools.oracle.UiProbe.applyBrightnessContrast\",\"\")); print(\"BEFORE=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\")); saveAs(\"Tiff\",\"{}\"); close(); open(\"{}\"); print(\"AFTER=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));",
+        java_path.display(), java_path.display()
+    )).unwrap();
+    let mut source = ImageDocument::new_hyperstack("apply", 3, 1, vec![PixelPlane::Gray8(vec![50,75,150]), PixelPlane::Gray8(vec![0;3])], 2, 1, 1).unwrap();
+    source.composite_display = Some(CompositeDisplay::new(2, source.display_range, CompositeDisplayMode::Color));
+    let mut session = Session::new();
+    session.insert_doc(source);
+    session.dispatch(Command::SetDisplayRange { min: 50.0, max: 150.0 }).unwrap();
+    session.dispatch(Command::ApplyDisplayLut).unwrap();
+    let applied = session.active_doc().unwrap();
+    let range = parse_oracle_display_range(&oracle.stdout, "RANGE=");
+    assert_eq!(applied.display_range, range);
+    assert_eq!(applied.composite_display.as_ref().unwrap().channels[0].display_range, range);
+    assert_eq!(rendered_rgb(applied), parse_rgb_triplets(oracle_line(&oracle.stdout, "BEFORE=").strip_prefix("BEFORE=").unwrap()));
+    ij_io::save_tiff(&rust_path, applied).unwrap();
+    for path in [&java_path, &rust_path] {
+        let reopened = ij_io::load_tiff(path).unwrap();
+        assert_eq!(reopened.display_range, range);
+        assert_eq!(rendered_rgb(&reopened), parse_rgb_triplets(oracle_line(&oracle.stdout, "AFTER=").strip_prefix("AFTER=").unwrap()));
+    }
+}
+
+#[test]
+fn composite_byte_zero_range_tiff_rendering_matches_java() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    for (name,mode) in [("color",CompositeDisplayMode::Color),("grayscale",CompositeDisplayMode::Grayscale)] {
+        for saved_channel in [1,2] {
+            let java_path = directory.path().join(format!("java-zero-{name}-{saved_channel}.tif"));
+            let rust_path = directory.path().join(format!("rust-zero-{name}-{saved_channel}.tif"));
+            bridge.eval_macro(&format!(
+                "newImage(\"zero\",\"8-bit {name}-mode\",3,1,2,1,1); for(ch=1;ch<=2;ch++){{Stack.setChannel(ch); setPixel(0,0,0); setPixel(1,0,128); setPixel(2,0,255);}} Stack.setChannel(2); setMinAndMax(64,192); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); Stack.setChannel(1); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); setMinAndMax(0,0); Stack.setChannel({saved_channel}); call(\"tools.oracle.UiProbe.refreshImage\",\"\"); saveAs(\"Tiff\",\"{}\");",java_path.display()
+            )).unwrap();
+            let mut source = ImageDocument::new_hyperstack("zero",3,1,vec![PixelPlane::Gray8(vec![0,128,255]);2],2,1,1).unwrap();
+            source.composite_display = Some(CompositeDisplay::new(2,source.display_range,mode));
+            source.set_position(2,1,1);
+            source.set_display_range(DisplayRange {min:64.0,max:192.0});
+            source.set_position(1,1,1);
+            source.set_display_range(DisplayRange {min:0.0,max:0.0});
+            source.set_position(saved_channel,1,1);
+            ij_io::save_tiff(&rust_path,&source).unwrap();
+            for path in [&java_path,&rust_path] {
+                let oracle = bridge.eval_macro(&format!(
+                    "open(\"{}\"); for(i=0;i<3;i++){{ch=1; if(i==1)ch=2; Stack.setChannel(ch); print(\"RGB\"+i+\"=\"+call(\"tools.oracle.UiProbe.imageRenderedRgb\",\"\"));}}",path.display()
+                )).unwrap();
+                let mut loaded = ij_io::load_tiff(path).unwrap();
+                for (index,channel) in [1,2,1].into_iter().enumerate() {
+                    loaded.set_position(channel,1,1);
+                    let prefix = format!("RGB{index}=");
+                    let expected = oracle_line(&oracle.stdout,&prefix).strip_prefix(&prefix).unwrap();
+                    assert_eq!(rendered_rgb(&loaded),parse_rgb_triplets(expected),"{} channel={channel}",path.display());
+                }
             }
         }
     }

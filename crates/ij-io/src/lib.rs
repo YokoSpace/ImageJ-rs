@@ -883,17 +883,7 @@ pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoEr
     }
 
     let display_lut = match doc.plane() {
-        PixelPlane::Gray8(_) => {
-            let grayscale_composite = doc
-                .composite_display
-                .as_ref()
-                .is_some_and(|composite| composite.mode == ij_core::CompositeDisplayMode::Grayscale);
-            if grayscale_composite {
-                None
-            } else {
-                doc.current_display_lut().filter(|lut| !lut.is_default())
-            }
-        }
+        PixelPlane::Gray8(_) => doc.current_display_lut().filter(|lut| !lut.is_default()),
         PixelPlane::Gray16(_) | PixelPlane::Gray32(_) => {
             if doc.composite_display.is_some() {
                 None
@@ -929,7 +919,15 @@ pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoEr
     let bits_per_sample = first.bits_per_sample;
     let samples_per_pixel = first.samples_per_pixel;
     let sample_format = first.sample_format;
-    let photo_interp = first.photometric;
+    // Composite 16/32-bit files omit ColorMap but retain FileInfo.whiteIsZero.
+    let photo_interp = if doc.composite_display.is_some()
+        && matches!(doc.plane(), PixelPlane::Gray16(_) | PixelPlane::Gray32(_))
+        && doc.current_lut_is_inverted()
+    {
+        0
+    } else {
+        first.photometric
+    };
     let palette = first.palette.as_deref();
     let n = infos.len() as u64;
     let data_start = u64::from(HEADER_SIZE);
@@ -1530,7 +1528,11 @@ fn image_description(doc: &ImageDocument) -> Result<Option<String>, IoError> {
         sb.push_str(&format!("frames={}\n", doc.n_frames));
         has_metadata = true;
     }
-    if doc.is_hyperstack() {
+    // Opener uses hyperstack=true as a CompositeImage signal for non-RGB stacks.
+    let plain_multichannel_stack = doc.composite_display.is_none()
+        && doc.n_channels > 1
+        && !matches!(first_plane, PixelPlane::ColorRgb(_));
+    if doc.is_hyperstack() && !plain_multichannel_stack {
         sb.push_str("hyperstack=true\n");
         has_metadata = true;
     }
@@ -2459,6 +2461,9 @@ pub fn load_tiff(path: impl AsRef<Path>) -> Result<ImageDocument, IoError> {
         if let Some(format) = &first_format {
             if let Some(lut) = &format.palette {
                 doc.display_lut = Some((**lut).clone());
+            } else if format.photometric == 0 {
+                // FileOpener.createColorModel uses whiteIsZero when no LUT is present.
+                doc.display_lut = Some(Lut256::default().inverted());
             }
         }
     }
@@ -2474,6 +2479,30 @@ pub fn load_tiff(path: impl AsRef<Path>) -> Result<ImageDocument, IoError> {
     );
     apply_metadata(&mut doc, props.as_ref())?;
     apply_imagej_metadata(&mut doc, &first_metadata, le)?;
+    // FileOpener only retains indexed-color samples when 8bitcolor=true.
+    let indexed_composite = doc.composite_display.is_some()
+        && !props.as_ref().is_some_and(|props| {
+            props
+                .get("8bitcolor")
+                .is_some_and(|value| value == "true")
+        });
+    if indexed_composite {
+        if let Some(processor_lut) = doc.slices.first().and_then(|plane| match plane {
+            PixelPlane::Color256 { lut, .. } => Some((**lut).clone()),
+            _ => None,
+        }) {
+            for plane in &mut doc.slices {
+                let pixels = match plane {
+                    PixelPlane::Color256 { pixels, .. } => Some(std::mem::take(pixels)),
+                    _ => None,
+                };
+                if let Some(pixels) = pixels {
+                    *plane = PixelPlane::Gray8(pixels);
+                }
+            }
+            doc.display_lut = Some(processor_lut);
+        }
+    }
     Ok(doc)
 }
 
@@ -3146,11 +3175,23 @@ fn apply_imagej_metadata(
                     // CompositeImage.setupLuts discards the complete range array
                     // when its length does not match the channel count.
                     if ranges.len() == composite.channels.len() {
+                        let inherited_processor_range = doc.display_range;
                         for (channel, range) in composite.channels.iter_mut().zip(&ranges) {
                             channel.display_range = *range;
+                            channel.processor_range = (composite.mode
+                                == ij_core::CompositeDisplayMode::Composite
+                                && range.min == 0.0
+                                && range.max == 0.0)
+                                .then_some(inherited_processor_range);
                         }
                         if let Some(range) = ranges.first().copied() {
-                            doc.display_range = range;
+                            // ImageProcessor.setLut leaves the processor range intact for 0/0.
+                            if range.min != 0.0 || range.max != 0.0 {
+                                doc.display_range = range;
+                            }
+                            doc.byte_lut_unscaled = composite.mode == ij_core::CompositeDisplayMode::Color
+                                && range.min == 0.0 && range.max == 0.0
+                                && matches!(doc.slices[0], PixelPlane::Gray8(_) | PixelPlane::Color256 { .. });
                         }
                     }
                 } else {

@@ -178,6 +178,48 @@ public final class UiProbe {
         return processor.getMin() + "," + processor.getMax();
     }
 
+    public static String imageRenderedRgb(String unused) {
+        ImagePlus image = currentImage();
+        // ImageCanvas.paint updates the image before drawing. Batch images have no window.
+        image.updateImage();
+        ImageProcessor rendered = new ij.process.ColorProcessor(image.getImage());
+        StringBuilder result = new StringBuilder();
+        for (int x = 0; x < rendered.getWidth(); x++) {
+            if (x > 0) result.append(';');
+            int rgb = rendered.getPixel(x, 0);
+            result.append((rgb >> 16) & 255).append(',')
+                .append((rgb >> 8) & 255).append(',').append(rgb & 255);
+        }
+        return result.toString();
+    }
+
+    public static String refreshImage(String unused) {
+        currentImage().updateImage();
+        return "";
+    }
+
+    public static String applyBrightnessContrast(String unused) throws Exception {
+        ij.plugin.frame.ContrastAdjuster adjuster = new ij.plugin.frame.ContrastAdjuster();
+        try {
+            adjuster.run("");
+            Method apply = ij.plugin.frame.ContrastAdjuster.class.getDeclaredMethod(
+                "apply", ImagePlus.class, ImageProcessor.class);
+            apply.setAccessible(true);
+            ImagePlus imp = currentImage();
+            apply.invoke(adjuster, imp, imp.getProcessor());
+            return imp.getDisplayRangeMin() + "," + imp.getDisplayRangeMax();
+        } finally {
+            adjuster.close();
+        }
+    }
+
+    public static String foregroundColorAt(String x) {
+        ImagePlus image = currentImage();
+        new ij.gui.ImageCanvas(image).setDrawingColor(Integer.parseInt(x), 0, false);
+        java.awt.Color color = ij.gui.Toolbar.getForegroundColor();
+        return color.getRed() + "," + color.getGreen() + "," + color.getBlue();
+    }
+
     public static String renderedRgb(String unused) {
         BufferedImage rendered = currentImage().getProcessor().getBufferedImage();
         StringBuilder result = new StringBuilder();

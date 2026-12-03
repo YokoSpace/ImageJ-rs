@@ -4,10 +4,8 @@
 //! `ij.plugin.StackEditor.convertStackToImages`
 //! (original_imagej/ij/plugin/StackEditor.java 240-328).
 //!
-//! Only ordinary 2D images and plain stacks are modelled. Hyperstacks and
-//! composites are rejected explicitly instead of being flattened, because
-//! Java's `CompositeImage` channel-LUT branch (StackEditor.java 262-270) needs
-//! the composite display foundations that this unit does not implement.
+//! Stack to Images also supports channel-only composites, copying each
+//! channel's LUT and processor range. Hyperstacks are rejected explicitly.
 //!
 //! Two Java behaviours are deliberately not modelled because the document
 //! model has no equivalent:
@@ -992,6 +990,38 @@ pub fn stack_to_images(source: &ImageDocument) -> Result<Vec<ImageDocument>, Sta
         // ImagePlus.getStack refreshes from the current processor
         // (ImageStack.java 330-331, ImagePlus.java 1791-1797).
         doc.display_range = source.display_range;
+        doc.display_lut = source.display_lut.clone();
+        if let Some(composite) = source
+            .composite_display
+            .as_ref()
+            .filter(|_| source.n_channels as usize == source.slices.len())
+        {
+            let channel = &composite.channels[index];
+            let range = channel.display_range;
+            doc.display_lut = Some(channel.lut.clone());
+            // StackEditor sets the LUT, then calls setMinAndMax even for 0/0.
+            doc.display_range = match plane {
+                PixelPlane::Gray16(pixels) if range.min == 0.0 && range.max == 0.0 => {
+                    crate::gray16_display_range(pixels)
+                }
+                PixelPlane::Gray32(pixels) if range.min == 0.0 && range.max == 0.0 => {
+                    crate::float_processor_range(pixels)
+                }
+                PixelPlane::Gray32(_) => DisplayRange {
+                    min: f64::from(range.min as f32),
+                    max: f64::from(range.max as f32),
+                },
+                _ => DisplayRange {
+                    min: f64::from(crate::java_round_to_i32(range.min)),
+                    max: f64::from(crate::java_round_to_i32(range.max)),
+                },
+            };
+            if matches!(plane, PixelPlane::Gray8(_) | PixelPlane::Color256 { .. })
+                && range != doc.display_range
+            {
+                doc.byte_lut_range = Some(range);
+            }
+        }
         images.push(doc);
     }
     Ok(images)
