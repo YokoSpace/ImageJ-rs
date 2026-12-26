@@ -29834,3 +29834,120 @@ fn parity_indexed_stack_apply_matches_java() {
         }
     }
 }
+
+#[test]
+fn fft_coefficients_and_static_inverse() {
+    let java = run_java_harness(
+        "FftProbe",
+        r#"
+import ij.*; import ij.process.*; import ij.plugin.FFT;
+public class FftProbe {
+ public static void main(String[] args) {
+  for(int w:new int[]{1,2,5,16,33}) for(int depth:new int[]{8,16,32}) {
+   int h=w%2==1 && w>1?w-2:w;
+   ImageProcessor p=depth==8?new ByteProcessor(w,h):depth==16?new ShortProcessor(w,h):new FloatProcessor(w,h);
+   for(int i=0;i<w*h;i++) p.setf(i,depth==32?i/7f-13:(i*37+11)%(depth==8?251:65535));
+   ImagePlus src=new ImagePlus("a",p); src.getCalibration().pixelWidth=2.5;
+   ImagePlus s=FFT.forward(src), inv=FFT.inverse(s);
+   FHT f=(FHT)s.getProperty("FHT");
+   System.out.println(s.getWidth()+" "+s.getBitDepth()+" "+f.originalBitDepth+" "+inv.getWidth()+" "+inv.getHeight()+" "+inv.getBitDepth()+" "+inv.getCalibration().pixelWidth);
+   for(float v:(float[])f.getPixels()) System.out.println(Float.floatToIntBits(v));
+   for(byte v:(byte[])s.getProcessor().getPixels()) System.out.println(v&255);
+   for(float v:(float[])inv.getProcessor().getPixels()) System.out.println(Float.floatToIntBits(v));
+  }
+ }
+}"#,
+    );
+    let mut lines = java.lines();
+    for w in [1u32, 2, 5, 16, 33] {
+        for depth in [8, 16, 32] {
+            let h = if w > 1 && w % 2 == 1 { w - 2 } else { w };
+            let indices = 0..w * h;
+            let p = match depth {
+                8 => PixelPlane::Gray8(indices.map(|i| ((i * 37 + 11) % 251) as u8).collect()),
+                16 => PixelPlane::Gray16(indices.map(|i| ((i * 37 + 11) % 65535) as u16).collect()),
+                _ => PixelPlane::Gray32(indices.map(|i| i as f32 / 7. - 13.).collect()),
+            };
+            let mut src = ImageDocument::new("a", w, h, p).unwrap();
+            src.calibration.pixel_width = 2.5;
+            let f = ij_core::fft::Fht::forward(&src).unwrap();
+            let s = f.spectrum().unwrap();
+            let inv = f.inverse_float().unwrap();
+            assert_eq!(
+                lines.next().unwrap(),
+                format!(
+                    "{} {} {} {} {} {} {}",
+                    s.width,
+                    s.plane().bit_depth(),
+                    f.depth(),
+                    inv.width,
+                    inv.height,
+                    inv.plane().bit_depth(),
+                    inv.calibration.pixel_width
+                )
+            );
+            let PixelPlane::Gray8(ps) = s.plane() else {
+                panic!()
+            };
+            let PixelPlane::Gray32(ip) = inv.plane() else {
+                panic!()
+            };
+            for v in f
+                .coefficients()
+                .iter()
+                .map(|v| v.to_bits() as i32)
+                .chain(ps.iter().map(|&v| v as i32))
+                .chain(ip.iter().map(|v| v.to_bits() as i32))
+            {
+                assert_eq!(
+                    lines.next().unwrap(),
+                    v.to_string(),
+                    "{w}x{h} depth {depth}"
+                );
+            }
+        }
+    }
+    assert_eq!(lines.next(), None);
+}
+
+#[test]
+fn density_tiff_statistics_and_signed_sum() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for signed in [false,true] {
+        let (planes, coefficients) = if signed {
+            (vec![PixelPlane::Gray16(vec![32767,32768,32769]),PixelPlane::Gray16(vec![32769,32768,32770])],vec![-32768.,1.])
+        } else {
+            (vec![PixelPlane::Gray8(vec![0,1,2,3])],vec![0.,0.,1.])
+        };
+        let source = ImageDocument::new_stack("input.tif",if signed {3}else{4},1,planes).unwrap();
+        let mut doc = source.clone();
+        doc.density = Some(ij_core::DensityCalibration { coefficients, unit: "OD".into(), zero_clip: false });
+        let path = dir.path().join("input.tif");
+        save_tiff(&path,&doc).unwrap();
+        let loaded = load_tiff(&path).unwrap();
+        if signed {
+            for (image,expected) in [(&loaded,vec![0.,0.,3.]),(&source,vec![65536.,65536.,65539.])] {
+                zproject_oracle_methods(&bridge,image,dir.path(),&[("sum","Sum Slices",ZProjectionMethod::Sum)]);
+                let java = load_tiff(dir.path().join("sum.tif")).unwrap();
+                let (session,id) = zproject_session(image,zproject_options(ZProjectionMethod::Sum,1.,2.));
+                assert_eq!(java.plane(),&PixelPlane::Gray32(expected));
+                assert_eq!(session.get_image(id).unwrap().plane(),java.plane());
+            }
+        } else {
+            let java = bridge.run_macro_on_image(&loaded,"getStatistics(a,m); getRawStatistics(n,r); print(m,r);").unwrap();
+            assert!(java.stdout.contains("3.5 1.5"),"{}",java.stdout);
+            let stats = loaded.measure().unwrap();
+            assert_eq!((stats.mean,stats.raw_int_den),(3.5,6.));
+            let mut session = Session::new();
+            session.insert_doc(loaded.clone());
+            let CommandOutcome::HistogramComputed(hist) = session.dispatch(Command::Histogram).unwrap() else { panic!() };
+            assert_eq!((hist.mean,hist.min,hist.max),(3.5,0.,9.));
+            let mut profile = loaded;
+            profile.roi = Some(Roi::Rect(RectRoi {x:0,y:0,width:4,height:1}));
+            assert_eq!(profile.plot_profile().unwrap().values,vec![0.,1.,4.,9.]);
+            profile.density = None;
+            assert_eq!(profile.measure().unwrap().mean,1.5);
+        }
+    }
+}

@@ -1559,6 +1559,20 @@ fn image_description(doc: &ImageDocument) -> Result<Option<String>, IoError> {
     }
 
     let cal = &doc.calibration;
+    if let Some(d) = &doc.density {
+        if !d.valid() || matches!(first_plane, PixelPlane::ColorRgb(_)) || matches!(first_plane, PixelPlane::Gray32(_)) != d.coefficients.is_empty() {
+            return Err(IoError::UnsupportedFormat("invalid density calibration".into()));
+        }
+        has_metadata = true;
+        if !d.coefficients.is_empty() {
+            sb.push_str(&format!("cf={}\n", d.coefficients.len()-2));
+        }
+        for (i,c) in d.coefficients.iter().enumerate() {
+            sb.push_str(&format!("c{i}={c}\n"));
+        }
+        append_escaped_line(&mut sb, &format!("vunit={}", d.unit));
+        if d.zero_clip { sb.push_str("zeroclip=true\n"); }
+    }
     if calibration_is_scaled(doc) {
         validate_scaled_calibration(doc)?;
         // FileSaver writes cal.getUnit(), which Calibration.setUnit has
@@ -2481,6 +2495,24 @@ pub fn load_tiff(path: impl AsRef<Path>) -> Result<ImageDocument, IoError> {
     }
     if let Some(props) = &props {
         validate_description_metadata(props)?;
+        if ["cf","c0","c1","c2","c3","c4","vunit"].iter().any(|k| props.contains_key(*k))
+            || props.get("zeroclip").is_some_and(|s| s=="true") {
+            let invalid = || IoError::UnsupportedFormat("unsupported calibration metadata: density".into());
+            let count = if matches!(doc.plane(), PixelPlane::Gray32(_)) && !props.contains_key("cf") {
+                0
+            } else {
+                property_u32(props,"cf").filter(|n| *n <= 3).ok_or_else(invalid)? + 2
+            };
+            let density = ij_core::DensityCalibration {
+                coefficients: (0..count).map(|i| property_f64(props,&format!("c{i}")).ok_or_else(invalid)).collect::<Result<_,_>>()?,
+                unit: props.get("vunit").cloned().ok_or_else(invalid)?,
+                zero_clip: props.get("zeroclip").is_some_and(|s| s=="true"),
+            };
+            if !density.valid() || matches!(doc.plane(), PixelPlane::ColorRgb(_)) || (count != 0 && matches!(doc.plane(), PixelPlane::Gray32(_))) {
+                return Err(invalid());
+            }
+            doc.density = Some(density);
+        }
     }
     apply_calibration(
         &mut doc,
@@ -2704,16 +2736,6 @@ fn validate_description_metadata(
                 return Err(unsupported(key, value));
             }
         }
-    }
-    // Density calibration (Calibration.setFunction) is not part of
-    // ImageDocument.
-    for key in ["cf", "c0", "c1", "c2", "c3", "c4", "vunit"] {
-        if let Some(value) = props.get(key) {
-            return Err(unsupported(key, value));
-        }
-    }
-    if props.get("zeroclip").is_some_and(|value| value == "true") {
-        return Err(unsupported("zeroclip", "true"));
     }
     if let Some(value) = props.get("info") {
         if !value.is_empty() {

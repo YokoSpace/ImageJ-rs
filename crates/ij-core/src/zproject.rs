@@ -470,12 +470,13 @@ pub fn project_frames(
                 continue;
             }
             for c in 0..channels {
-                let stack = ImageDocument::new_stack(
+                let mut stack = ImageDocument::new_stack(
                     "",
                     source.width,
                     source.height,
                     frame[c..].iter().step_by(channels).cloned().collect(),
                 )?;
+                stack.density = source.density.clone();
                 let mut out = project_stack(&stack, options, "")?;
                 ranges.push(out.display_range);
                 planes.push(out.slices.remove(0));
@@ -517,6 +518,11 @@ pub fn project_frames(
         project_stack(source, options, title)?
     };
     result.calibration = source.calibration.clone();
+    result.density = source.density.clone();
+    if let (PixelPlane::Gray32(_), Some(d)) = (&result.slices[0], &mut result.density) {
+        d.coefficients.clear();
+        d.zero_clip = false;
+    }
     Ok(result)
 }
 
@@ -608,10 +614,12 @@ fn project_stack(
             (PixelPlane::Gray32(out), range)
         }
         ZProjectionMethod::Sum => {
-            let fp = accumulate(source, options.method, range.start, range.end, kind);
-            // fp.subtract(sliceCount*32768) applies only to signed 16-bit
-            // calibration (ZProjector.java 361-362), which the document
-            // model does not represent.
+            let mut fp = accumulate(source, options.method, range.start, range.end, kind);
+            if source.is_signed16() {
+                for value in &mut fp {
+                    *value -= slice_count as f32 * 32768.0;
+                }
+            }
             let range = float_min_max(&fp);
             (PixelPlane::Gray32(fp), range)
         }

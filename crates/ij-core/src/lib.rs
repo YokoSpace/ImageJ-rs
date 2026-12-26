@@ -3,6 +3,7 @@ pub mod binary_morphology;
 mod channels;
 pub mod contrast;
 pub mod edit;
+pub mod fft;
 pub mod filters;
 pub mod histogram;
 pub mod math;
@@ -1681,7 +1682,36 @@ pub struct ProfileData {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DensityCalibration {
+    pub coefficients: Vec<f64>,
+    pub unit: String,
+    pub zero_clip: bool,
+}
+
+impl DensityCalibration {
+    pub fn signed16() -> Self {
+        Self {
+            coefficients: vec![-32768.0, 1.0],
+            unit: "Gray Value".into(),
+            zero_clip: false,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        (self.coefficients.is_empty() || (2..=5).contains(&self.coefficients.len()))
+            && self.coefficients.iter().all(|v| v.is_finite())
+            && !self.unit.trim().is_empty() && !self.unit.contains(['\n','\r','\0'])
+    }
+
+    pub fn evaluate(&self, x: f64) -> f64 {
+        self.coefficients.iter().rev().copied().reduce(|y,c| c + x*y).unwrap_or(x)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImageDocument {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<DensityCalibration>,
     pub title: String,
     pub width: u32,
     pub height: u32,
@@ -1808,6 +1838,7 @@ impl ImageDocument {
             current_lut_name: None,
             composite_projection: None,
             composite_display: None,
+            density: None,
             calibration: Calibration::default(),
             roi: None,
             threshold: None,
@@ -4278,6 +4309,23 @@ impl ImageDocument {
     /// `PlotWindow.interpolate` defaults to true (PlotWindow.java 50), so the
     /// line is sampled bilinearly. Any other selection is rejected with the
     /// message the constructor prints (ProfilePlot.java 59-62).
+    pub fn is_signed16(&self) -> bool {
+        matches!(self.plane(), PixelPlane::Gray16(_))
+            && self.density.as_ref().is_some_and(|d| d.coefficients.starts_with(&[-32768.0, 1.0]))
+    }
+
+    pub fn density_value(&self, x: f64) -> f64 {
+        let Some(cal) = &self.density else { return x };
+        let y = cal.evaluate(x);
+        // Calibration.make16BitCTable omits the byte table's zero clipping.
+        match self.plane() {
+            PixelPlane::Gray16(_) => y as f32 as f64,
+            PixelPlane::Gray8(_) | PixelPlane::Color256 { .. } =>
+                if cal.zero_clip && y < 0.0 { 0.0 } else { y as f32 as f64 },
+            _ => x,
+        }
+    }
+
     pub fn plot_profile(&self) -> Result<ProfileData, CoreError> {
         let mut x_inc = self.calibration.pixel_width;
         let values = match self.roi.as_ref() {
@@ -4718,7 +4766,7 @@ impl ImageDocument {
                 let weight = 1.0 / 3.0;
                 ((r * weight + g * weight + b * weight) as f32) as f64
             }
-            plane => plane.sample_f64(index),
+            plane => self.density_value(plane.sample_f64(index)),
         }
     }
 
@@ -4763,7 +4811,7 @@ impl ImageDocument {
             solidity: 0.0,
             threshold_range: None,
             int_den: area * mean,
-            raw_int_den: raw.sum,
+            raw_int_den: raw.raw_sum,
             histogram: raw.histogram,
             mode: raw.mode,
             median: raw.median,
@@ -5051,11 +5099,17 @@ impl ImageDocument {
             raw_min_max(&histogram, min_bin, max_bin)
         };
         let mode = mode_in_range(&histogram, min_bin, max_bin);
+        let mut raw_sum = 0.0;
+        let mut calibrated_range = (f64::INFINITY, f64::NEG_INFINITY);
         let mut sum = 0.0;
         let mut sum2 = 0.0;
         if min_bin <= max_bin {
             for (i, &count) in histogram[min_bin..=max_bin].iter().enumerate() {
-                let value = (min_bin + i) as f64;
+                if count == 0 { continue; }
+                raw_sum += (min_bin + i) as f64 * count as f64;
+                let value = self.density_value((min_bin + i) as f64);
+                calibrated_range.0 = calibrated_range.0.min(value);
+                calibrated_range.1 = calibrated_range.1.max(value);
                 sum += value * count as f64;
                 sum2 += (value * value) * count as f64;
             }
@@ -5078,15 +5132,19 @@ impl ImageDocument {
         let (x_centroid, y_centroid) =
             self.raw_centroid(rx, ry, rw, rh, |idx| pixels[idx] as f64, |v| accept(v), mask);
 
+        let (min,max) = if self.density.is_some() && pixel_count > 0 {
+            calibrated_range
+        } else { (min,max) };
         RawMeasurement {
+            raw_sum,
             histogram,
             pixel_count,
             sum,
             sum2,
             min,
             max,
-            mode: mode as f64,
-            median,
+            mode: self.density_value(mode as f64),
+            median: self.density_value(median),
             skewness,
             kurtosis,
             x_centroid,
@@ -5159,12 +5217,18 @@ impl ImageDocument {
             0
         };
         let mode = mode_in_range(&histogram, min_bin, max_bin);
+        let mut raw_sum = 0.0;
+        let mut calibrated_range = (f64::INFINITY, f64::NEG_INFINITY);
         let mut sum = 0.0;
         let mut sum2 = 0.0;
         // ShortStatistics.getStatistics accumulates over the occupied raw range.
         if in_range {
             for (i, &count) in histogram[min_bin..=max_bin].iter().enumerate() {
-                let value = (min_bin + i) as f64;
+                if count == 0 { continue; }
+                raw_sum += (min_bin + i) as f64 * count as f64;
+                let value = self.density_value((min_bin + i) as f64);
+                calibrated_range.0 = calibrated_range.0.min(value);
+                calibrated_range.1 = calibrated_range.1.max(value);
                 sum += value * count as f64;
                 sum2 += (value * value) * count as f64;
             }
@@ -5197,15 +5261,19 @@ impl ImageDocument {
         // ShortStatistics reports the raw bin indices from getRawMinAndMax even
         // when the threshold range is empty (min/max are not NaN there).
         let (min, max) = (min_bin as f64, max_bin as f64);
+        let (min,max) = if self.density.is_some() && pixel_count > 0 {
+            calibrated_range
+        } else { (min,max) };
         RawMeasurement {
+            raw_sum,
             histogram,
             pixel_count,
             sum,
             sum2,
             min,
             max,
-            mode: mode as f64,
-            median,
+            mode: self.density_value(mode as f64),
+            median: self.density_value(median),
             skewness,
             kurtosis,
             x_centroid,
@@ -5347,6 +5415,7 @@ impl ImageDocument {
         let area_fraction = self.area_fraction_float(pixels, rx, ry, rw, rh, mask, threshold);
 
         RawMeasurement {
+            raw_sum: sum,
             histogram,
             pixel_count,
             sum,
@@ -5423,6 +5492,7 @@ impl ImageDocument {
             self.raw_centroid(rx, ry, rw, rh, |idx| pixels[idx] as f64, |_| true, mask);
 
         RawMeasurement {
+            raw_sum: sum,
             histogram,
             pixel_count,
             sum,
@@ -5544,12 +5614,16 @@ impl ImageDocument {
                 }
                 let idx = (y * self.width + x) as usize;
                 let mut v = value_at(idx);
+                if self.density.is_some() {
+                    if !accept(v) { continue; }
+                    v = self.density_value(v);
+                }
                 if add_java_min {
                     // ByteStatistics.java line 135 / FloatStatistics.java line 145:
                     // Double.MIN_VALUE keeps a zero pixel's moment weight non-zero.
                     v += f64::from_bits(1);
                 }
-                if !accept(v) {
+                if self.density.is_none() && !accept(v) {
                     continue;
                 }
                 count += 1;
@@ -5701,6 +5775,7 @@ fn crop_plane(
 }
 
 struct RawMeasurement {
+    raw_sum: f64,
     histogram: Vec<u64>,
     pixel_count: u64,
     sum: f64,
