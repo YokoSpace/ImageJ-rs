@@ -585,3 +585,57 @@ fn test_async_plugin_filter_regenerates_texture() {
     assert_eq!(app.texture_upload_count(), 2);
     assert_eq!(app.texture_cache_hit_count(), 2);
 }
+
+#[test]
+fn fractional_zoom_samples_awt_pixel_centers() {
+    let ctx = Context::default();
+    let mut app = ImageJApp::new();
+    // ImageCanvas.java:234-236. X11 Robot captures of AWT drawImage,
+    // including the penultimate boundary at 255 -> 383.
+    for (n, zoom, dst) in [
+        (256, 1.0, 256),
+        (256, 1.5, 384),
+        (256, 2.0, 512),
+        (255, 1.5, 383),
+        (5, 1.5, 8),
+        (7, 1.25, 9),
+    ] {
+        let id = app.open_ramp_8bit("grid", n, n).unwrap();
+        app.image_views.get_mut(&id).unwrap().zoom = zoom;
+        let out = render_canvas(&ctx, &mut app, id);
+        let tex = app.cached_texture_id(id).unwrap();
+        let mesh = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) if m.texture_id == tex => Some(m),
+                _ => None,
+            })
+            .unwrap();
+        let bounds = mesh.calc_bounds();
+        assert_eq!(bounds.size(), egui::Vec2::splat(dst as f32));
+        for axis in 0..2 {
+            let uv = |edge| {
+                mesh.vertices
+                    .iter()
+                    .find(|v| v.pos[axis] == edge)
+                    .unwrap()
+                    .uv[axis]
+            };
+            let (lo, hi) = (uv(bounds.min[axis]), uv(bounds.max[axis]));
+            for i in 0..dst {
+                let sample = (lo + (hi - lo) * ((i as f32 + 0.5) / dst as f32)) * n as f32;
+                let expected = if n == 255 && i == 381 {
+                    253
+                } else {
+                    ((2 * i + 1) * n - 1) / (2 * dst)
+                };
+                assert_eq!(
+                    sample.floor() as usize,
+                    expected as usize,
+                    "{n} -> {dst}, axis {axis}, pixel {i}"
+                );
+            }
+        }
+    }
+}

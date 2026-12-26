@@ -618,10 +618,25 @@ impl ImageJApp {
         ui.ctx().data_mut(|data| {
             data.insert_temp(egui::Id::new(("ij_image_canvas", image_id.0)), img_rect)
         });
+        // ImageCanvas.paint rounds the draw extent independently of zoomIn's
+        // viewport. Keep pointer and ROI transforms in the original coordinates.
+        let mut draw_rect = img_rect;
+        let mut uv_max = Pos2::new(1.0, 1.0);
+        if view.zoom > 1.0 && view.zoom.fract() != 0.0 {
+            let extent = canvas_size.round();
+            draw_rect = Rect::from_min_size(img_rect.min, extent);
+            // AWT on X11 truncates the inverse scale to a 16.16 step.
+            // At 150%, this puts exact texel boundaries on the lower pixel.
+            let uv_end = |src: u32, dst: f32| {
+                let scale = src as f64 * 65536.0 / dst as f64;
+                (scale.floor() / scale) as f32
+            };
+            uv_max = Pos2::new(uv_end(doc_w, extent.x), uv_end(doc_h, extent.y));
+        }
         painter.image(
             texture_id,
-            img_rect,
-            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+            draw_rect,
+            Rect::from_min_max(Pos2::ZERO, uv_max),
             Color32::WHITE,
         );
 
