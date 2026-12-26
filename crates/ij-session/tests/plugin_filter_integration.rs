@@ -3,7 +3,7 @@
 //! These tests exercise `Session::dispatch(Command::RunPluginFilter)` end to
 //! end against the real fixture JAR and the unmodified ImageJ 1.54u
 //! `PlugInFilterRunner` reference. They deliberately cover only the supported
-//! subset (single-plane 8-bit grayscale, optional rectangular ROI, default
+//! subset (single-plane 8-bit grayscale, optional area ROI, default
 //! metadata) plus the transactional failure paths.
 
 use ij_bridge::plugin::{PluginBridge, PluginBridgeError};
@@ -54,9 +54,7 @@ fn run_reference_filter_options(
     let input = tmp.path().join("reference-input.tif");
     let output = tmp.path().join("reference-output.tif");
 
-    let mut transfer = image.clone();
-    transfer.roi = None;
-    save_tiff(&input, &transfer).expect("save reference input");
+    save_tiff(&input, image).expect("save reference input");
 
     let plugins_dir = fixture_jar_path()
         .parent()
@@ -98,7 +96,6 @@ fn run_reference_filter_options(
 
     let mut doc = load_tiff(&output).expect("load reference output");
     doc.title = image.title.clone();
-    doc.roi = image.roi.clone();
     (doc, String::from_utf8_lossy(&child.stdout).into_owned())
 }
 
@@ -315,7 +312,7 @@ fn session_filter_unsupported_inputs_leave_state_unchanged() {
     ));
 
     let mut oval = ImageDocument::new_ramp_8bit("oval", 32, 24).expect("oval");
-    oval.set_oval_roi(4, 3, 10, 8).unwrap();
+    oval.set_oval_roi(-4, 3, 10, 8).unwrap();
     cases.push(("oval ROI", oval));
 
     let mut line = ImageDocument::new_ramp_8bit("line", 32, 24).expect("line");
@@ -733,4 +730,104 @@ fn session_generic_dialog_discovery_and_rejected_second_dialog_are_transactional
             .is_err()
     );
     assert_unchanged(&session, id, &before, "second dialog rejection");
+}
+
+#[test]
+fn irregular_filter_mask_and_undo_match_java() {
+    use ij_core::{PolygonRoi, RectRoi, ShapeRoi};
+    let polygon = |p: &[(i32, i32)]| PolygonRoi::new(p).unwrap();
+    let shape = Roi::Shape(ShapeRoi {
+        contours: vec![
+            polygon(&[(2, 2), (14, 2), (14, 13), (2, 13)]),
+            polygon(&[(4, 4), (12, 4), (12, 11), (4, 11)]),
+            polygon(&[(6, 6), (9, 6), (9, 9), (6, 9)]),
+            polygon(&[(16, 3), (19, 3), (19, 7), (16, 7)]),
+        ],
+    });
+    for roi in [
+        shape,
+        Roi::Oval(RectRoi::new(2, 3, 13, 9).unwrap()),
+        Roi::Polygon(polygon(&[(3, 2), (15, 5), (6, 11)])),
+    ] {
+        let mut input = ImageDocument::new_ramp_8bit("masked", 21, 15).unwrap();
+        input.roi = Some(roi.clone());
+        let mask = roi.raster_mask(21, 15).unwrap().unwrap();
+        for (class, masked) in [
+            ("fixtures.RectInvertFilter", true),
+            ("fixtures.BoundsInvertFilter", false),
+        ] {
+            let oracle = run_reference_filter(&input, class, "");
+            assert_eq!(oracle.roi, input.roi);
+            for y in 0..15 {
+                for x in 0..21 {
+                    let i = (y * 21 + x) as usize;
+                    let inside = if masked {
+                        mask.contains(x, y)
+                    } else {
+                        x >= mask.x
+                            && y >= mask.y
+                            && x < mask.x + mask.width
+                            && y < mask.y + mask.height
+                    };
+                    let value = gray8(&input)[i];
+                    assert_eq!(gray8(&oracle)[i], if inside { 255 - value } else { value });
+                }
+            }
+            let mut session = session_with_bridge();
+            let id = session.insert_doc(input.clone());
+            session.dispatch(run_filter_command(class)).unwrap();
+            let after = session.get_image(id).unwrap();
+            assert_eq!(after.slices, oracle.slices);
+            assert_eq!(after.roi, oracle.roi);
+            session.dispatch(Command::Undo).unwrap();
+            let undone = session.get_image(id).unwrap();
+            assert_eq!(undone.slices, input.slices);
+            assert_eq!(undone.roi, input.roi);
+        }
+    }
+}
+
+#[test]
+fn irregular_filter_rejection_failure_and_cancel_are_atomic() {
+    use ij_bridge::plugin::CancellationToken;
+    let mut session = session_with_bridge();
+    let mut doc = ImageDocument::new_ramp_8bit("atomic", 21, 15).unwrap();
+    doc.set_oval_roi(2, 2, 12, 9).unwrap();
+    let id = session.insert_doc(doc);
+    session.dispatch(Command::Invert).unwrap();
+    session.dispatch(Command::Measure).unwrap();
+    let before = transaction_state(&session, id);
+    for class in ["fixtures.OutputRoiFilter", "fixtures.FailingFilter"] {
+        let error = session.dispatch(run_filter_command(class)).unwrap_err();
+        match error {
+            SessionError::Plugin(PluginBridgeError::FilterRejected { message }) => {
+                assert!(class.ends_with("OutputRoiFilter") && message.contains("selection"))
+            }
+            SessionError::Plugin(PluginBridgeError::FilterException { message, .. }) => {
+                assert!(class.ends_with("FailingFilter") && message.contains("fixture-failure"))
+            }
+            other => panic!("unexpected failure {other:?}"),
+        }
+        assert_unchanged(&session, id, &before, class);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut prepared = session
+        .prepare_plugin_filter(id, "fixtures.PausedMaskFilter", &[fixture_jar_path()], "")
+        .unwrap();
+    prepared.request.work_dir = Some(dir.path().to_owned());
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    let worker = std::thread::spawn(move || {
+        plugin_bridge().run_filter_with_cancel(&prepared.request, &cancel)
+    });
+    let marker = dir.path().join("mutated");
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !marker.exists() && !worker.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    token.cancel();
+    let result = worker.join().unwrap();
+    assert!(marker.exists(), "filter did not reach mutation: {result:?}");
+    assert!(matches!(result, Err(PluginBridgeError::Cancelled)));
+    assert_unchanged(&session, id, &before, "cancelled");
 }

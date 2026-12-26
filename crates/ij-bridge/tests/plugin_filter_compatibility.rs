@@ -127,7 +127,6 @@ fn run_reference_filter(request: &PluginFilterRequest) -> ImageDocument {
     doc.position = [position[0], position[1], position[2]];
     doc.current_slice = position[3];
     doc.title = request.image.title.clone();
-    doc.roi = request.image.roi.clone();
     doc
 }
 
@@ -634,10 +633,10 @@ fn filter_rejects_rgb_and_8bit_non_default_display_range() {
 }
 
 #[test]
-fn filter_rejects_non_rectangular_roi() {
+fn filter_rejects_clipped_oval_roi() {
     let bridge = bridge();
     let mut doc = ImageDocument::new_ramp_8bit("oval", 32, 24).expect("image");
-    doc.set_oval_roi(4, 3, 10, 8).expect("oval ROI");
+    doc.set_oval_roi(-4, 3, 10, 8).expect("oval ROI");
     let result = bridge.run_filter(&filter_request("fixtures.RectInvertFilter", doc));
     assert_validation_error(
         result,

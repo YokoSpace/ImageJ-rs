@@ -219,6 +219,10 @@ pub enum Command {
     OpenTiff {
         path: PathBuf,
     },
+    ImportRaw { path: PathBuf, options: ij_io::RawOptions },
+    ImportTextImage { path: PathBuf },
+    SaveRaw { path: PathBuf, little_endian: bool },
+    SaveTextImage { path: PathBuf },
     OpenImage {
         path: PathBuf,
     },
@@ -554,6 +558,7 @@ pub enum Command {
     Fft,
     InverseFft,
     FindEdges,
+    SubtractBackground { options: ij_core::BackgroundOptions, whole_stack: bool },
     GaussianBlur {
         sigma: f64,
     },
@@ -1546,6 +1551,29 @@ impl Session {
                 self.dirty_images.insert(id);
                 Ok(CommandOutcome::ImageOpened(id))
             }
+            Command::ImportRaw { path, options } => {
+                let doc = ij_io::load_raw(path, options)?;
+                self.save_roi();
+                Ok(CommandOutcome::ImageOpened(self.insert_doc(doc)))
+            }
+            Command::ImportTextImage { path } => {
+                let doc = ij_io::load_text_image(path)?;
+                self.save_roi();
+                Ok(CommandOutcome::ImageOpened(self.insert_doc(doc)))
+            }
+            Command::SaveRaw { path, little_endian } => {
+                ij_io::save_raw(&path, self.active_doc()?, little_endian)?;
+                Ok(CommandOutcome::Saved(path))
+            }
+            Command::SaveTextImage { path } => {
+                let config = &self.results.config;
+                let mut precision = i32::from(config.precision);
+                if config.contains(MeasurementFlags::SCIENTIFIC_NOTATION) {
+                    precision = -precision;
+                }
+                ij_io::save_text_image(&path, self.active_doc()?, precision)?;
+                Ok(CommandOutcome::Saved(path))
+            }
             Command::OpenTiff { path } | Command::OpenImage { path } => {
                 self.save_roi();
                 let remembered_path = std::path::absolute(&path)?;
@@ -1654,6 +1682,7 @@ impl Session {
                 for (enabled, key) in [
                     (options.normalize, "normalize"),
                     (options.update, "update"),
+                    (options.equalize, "equalize"),
                     (options.process_all, "process_all"),
                     (options.use_stack_histogram, "use"),
                 ] {
@@ -2691,6 +2720,24 @@ impl Session {
                 } else {
                     self.macro_recorder.push("run(\"Find Edges\");".into());
                 }
+                self.mark_active_dirty();
+                Ok(CommandOutcome::Updated)
+            }
+            Command::SubtractBackground { options, whole_stack } => {
+                let doc = self.active_doc_mut()?;
+                let stack = doc.stack_size() > 1;
+                let rgb = matches!(doc.plane(), PixelPlane::ColorRgb(_));
+                doc.subtract_background(options, whole_stack)?;
+                let mut args = format!("rolling={}", options.radius);
+                for (enabled, flag) in [
+                    (options.light, " light"), (rgb && options.separate, " separate"),
+                    (options.create, " create"), (options.sliding, " sliding"),
+                    (options.disable_smoothing, " disable"),
+                ] {
+                    if enabled { args.push_str(flag); }
+                }
+                if stack { args.push_str(if whole_stack { " stack" } else { " slice" }); }
+                self.macro_recorder.push(format!(r#"run("Subtract Background...", "{args}");"#));
                 self.mark_active_dirty();
                 Ok(CommandOutcome::Updated)
             }

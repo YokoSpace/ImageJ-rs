@@ -210,27 +210,14 @@ fn file_menu_matches_imagej_save_entries() {
         panic!("Save As must be a submenu");
     };
     let labels: Vec<_> = children.iter().map(|node| node.label).collect();
-    assert_eq!(labels, ["Tiff...", "Jpeg...", "BMP...", "PNG...", "Results..."]);
-    assert!(matches!(
-        children[0].kind,
-        MenuKind::Item(AppAction::SaveAs)
-    ));
-    assert!(matches!(
-        children[1].kind,
-        MenuKind::Item(AppAction::SaveAsJpeg)
-    ));
-    assert!(matches!(
-        children[2].kind,
-        MenuKind::Item(AppAction::SaveAsBmp)
-    ));
-    assert!(matches!(
-        children[3].kind,
-        MenuKind::Item(AppAction::SaveAsPng)
-    ));
-    assert!(matches!(
-        children[4].kind,
-        MenuKind::Item(AppAction::SaveResults)
-    ));
+    assert_eq!(labels, ["Tiff...", "Gif...", "Jpeg...", "Text Image...", "Raw Data...", "BMP...", "PNG...", "Results..."]);
+    for (child, expected) in children.iter().zip([
+        AppAction::SaveAs, AppAction::SaveAsGif, AppAction::SaveAsJpeg,
+        AppAction::SaveAsTextImage, AppAction::SaveAsRaw, AppAction::SaveAsBmp,
+        AppAction::SaveAsPng, AppAction::SaveResults,
+    ]) {
+        assert!(matches!(child.kind, MenuKind::Item(action) if action == expected));
+    }
 }
 
 #[test]
@@ -251,4 +238,59 @@ fn save_actions_are_enabled_only_when_they_can_run() {
     assert!(app.action_enabled(AppAction::SaveAsBmp).is_ok());
     // Save As > Results... needs a row to write.
     assert!(app.action_enabled(AppAction::SaveResults).is_err());
+}
+
+#[test]
+fn file_format_routes() {
+    let nodes = file_menu_nodes();
+    let MenuKind::Submenu(import) = nodes
+        .iter()
+        .find(|n| n.label == "Import")
+        .expect("File > Import")
+        .kind
+    else {
+        panic!()
+    };
+    assert!(import.iter().any(|n| n.label == "Raw..."));
+    assert!(import.iter().any(|n| n.label.trim() == "Text Image..."));
+
+    let mut app = ImageJApp::new();
+    for action in [AppAction::ImportRaw, AppAction::ImportTextImage] {
+        assert!(app.action_enabled(action).is_ok())
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("signed.raw");
+    std::fs::write(&path, [128, 0, 255, 255]).unwrap();
+    app.import_raw(
+        path.clone(),
+        ij_io::RawOptions {
+            width: 2,
+            height: 1,
+            kind: ij_io::RawType::I16,
+            offset: 0,
+            gap: 0,
+            images: 1,
+            little_endian: false,
+        },
+    )
+    .unwrap();
+    assert!(app.session.active_doc().unwrap().is_signed16());
+    let out = dir.path().join("out.raw");
+    app.save_active_raw(out.clone(), false).unwrap();
+    assert_eq!(std::fs::read(out).unwrap(), std::fs::read(path).unwrap());
+    let text = dir.path().join("matrix.csv");
+    app.save_active_text_image(text.clone()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&text).unwrap(),
+        "-32768.000,-1.000\n"
+    );
+    app.import_text_image(text).unwrap();
+    assert_eq!(
+        app.session.active_doc().unwrap().plane(),
+        &ij_core::PixelPlane::Gray32(vec![-32768., -1.])
+    );
+    let gif = dir.path().join("export.gif");
+    app.save_active_gif(gif.clone()).unwrap();
+    app.open_image_file(gif).unwrap();
+    assert_eq!(app.session.active_doc().unwrap().width, 2);
 }

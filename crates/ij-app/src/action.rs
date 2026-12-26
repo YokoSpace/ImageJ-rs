@@ -8,6 +8,11 @@ pub enum AppAction {
     NewImage,
     NewRamp,
     OpenTiff,
+    ImportRaw,
+    ImportTextImage,
+    SaveAsRaw,
+    SaveAsTextImage,
+    SaveAsGif,
     /// `File > Save` (`Cmd+S`). `FileSaver.save()` re-saves a document that
     /// already has a path and otherwise opens the Save As dialog
     /// (original_imagej/ij/plugin/Commands.java 58-69).
@@ -113,6 +118,7 @@ pub enum AppAction {
     SetScale,
     Calibrate,
     ClearResults,
+    MacroEditor,
     InstalledPlugins,
     RunPluginFilter,
     RunCatalogPlugin { index: usize, generation: u64 },
@@ -191,10 +197,17 @@ const FILE_NEW: &[MenuNode] = &[item("Image...", None, AppAction::NewImage)];
 // IJ_Props.txt File>Save As entries (original_imagej/IJ_Props.txt 49-66).
 const FILE_SAVE_AS: &[MenuNode] = &[
     item("Tiff...", None, AppAction::SaveAs),
+    item("Gif...", None, AppAction::SaveAsGif),
     item("Jpeg...", None, AppAction::SaveAsJpeg),
+    item("Text Image...", None, AppAction::SaveAsTextImage),
+    item("Raw Data...", None, AppAction::SaveAsRaw),
     item("BMP...", None, AppAction::SaveAsBmp),
     item("PNG...", None, AppAction::SaveAsPng),
     item("Results...", None, AppAction::SaveResults),
+];
+const FILE_IMPORT: &[MenuNode] = &[
+    item("Raw...", None, AppAction::ImportRaw),
+    item("Text Image... ", None, AppAction::ImportTextImage),
 ];
 const FILE_MENU: &[MenuNode] = &[
     submenu("New", FILE_NEW),
@@ -206,6 +219,7 @@ const FILE_MENU: &[MenuNode] = &[
     submenu("Save As", FILE_SAVE_AS),
     SEPARATOR,
     item("Revert", None, AppAction::Revert),
+    submenu("Import", FILE_IMPORT),
     unsupported("Page Setup...", None),
     unsupported("Print...", None),
     SEPARATOR,
@@ -372,7 +386,7 @@ const PLUGINS_MENU: &[MenuNode] = &[
         AppAction::RunPluginFilter,
     ),
     SEPARATOR,
-    unsupported("Macros >", None),
+    item("Macro Editor...", None, AppAction::MacroEditor),
     unsupported("Compile and Run...", None),
 ];
 
@@ -557,7 +571,8 @@ impl ImageJApp {
             }
             // Set Measurements is a user-option dialog, not an image command:
             // ImageJ's Analyze menu enables it with no image open.
-            NewImage | NewRamp | OpenTiff | Quit | InstalledPlugins | ToggleResults | About
+            NewImage | NewRamp | OpenTiff | ImportRaw | ImportTextImage | Quit | MacroEditor
+            | InstalledPlugins | ToggleResults | About
             | SetMeasurements | ChannelsTool | RoiManager => Ok(()),
             SaveResults | ClearResults | Summarize => {
                 if self.session.results.rows.is_empty() {
@@ -689,9 +704,37 @@ impl ImageJApp {
             NewRamp => {
                 let _ = self.open_ramp_8bit("ramp", 256, 256);
             }
+            ImportRaw => {
+                if let Some(path) = rfd::FileDialog::new().pick_file() {
+                    self.raw_dialog = Some((path, ij_io::RawOptions {
+                        kind: ij_io::RawType::U8, width: 512, height: 512,
+                        offset: 0, images: 1, gap: 0, little_endian: false,
+                    }));
+                }
+            }
+            ImportTextImage => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("Text Image", &["txt", "csv", "tsv"]).pick_file() {
+                    let _ = self.import_text_image(path);
+                }
+            }
+            SaveAsGif => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("GIF", &["gif"]).save_file() {
+                    let _ = self.save_active_gif(path);
+                }
+            }
+            SaveAsRaw => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("Raw Data", &["raw"]).save_file() {
+                    let _ = self.save_active_raw(path, false);
+                }
+            }
+            SaveAsTextImage => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("Text Image", &["txt", "csv", "tsv"]).save_file() {
+                    let _ = self.save_active_text_image(path);
+                }
+            }
             OpenTiff => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Image", &["tif", "tiff", "png", "bmp", "jpg", "jpeg"])
+                    .add_filter("Image", &["tif", "tiff", "png", "bmp", "gif", "jpg", "jpeg"])
                     .pick_file()
                 {
                     let _ = self.open_image_file(path);
@@ -1068,6 +1111,10 @@ impl ImageJApp {
                         self.dialogs.last_error = Some(format!("Summarize failed: {error}"));
                     }
                 }
+            }
+            MacroEditor => {
+                self.macro_editor.open = true;
+                ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of("macro_editor"), egui::ViewportCommand::Focus);
             }
             InstalledPlugins => {
                 let _ = self.open_plugins_browser();

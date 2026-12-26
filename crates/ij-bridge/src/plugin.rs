@@ -133,7 +133,7 @@ pub enum PluginFilterInputError {
         position: [u32; 3],
         slices: usize,
     },
-    #[error("only in-bounds rectangular ROIs are supported; {detail}")]
+    #[error("only in-bounds area ROIs are supported; {detail}")]
     UnsupportedRoi { detail: String },
     #[error("only the transferable spatial metadata is supported; {detail}")]
     UnsupportedMetadata { detail: String },
@@ -497,7 +497,7 @@ impl PluginDialogSchema {
 /// The image is transferred through a temporary TIFF and the returned image is
 /// read back from a second TIFF. Supported inputs are 8-bit/16-bit/32-bit
 /// grayscale, indexed color and RGB images (including composite hyperstacks),
-/// an optional in-bounds rectangular ROI, and transferable spatial
+/// an optional in-bounds area ROI, and transferable spatial
 /// calibration/display-range metadata. Whether the plugin's `setup()` flags
 /// cover the image type is checked by the Java host, mirroring
 /// `PlugInFilterRunner.checkImagePlus`.
@@ -1364,10 +1364,10 @@ impl PluginBridge {
         let output_path = protocol_dir.path().join("output.tif");
         let result_file = protocol_dir.path().join("result.json");
 
-        // TIFF does not carry the ROI (the loader intentionally ignores ROI
-        // metadata), so the rectangle is transferred explicitly via --roi.
         let mut transfer = request.image.clone();
-        transfer.roi = None;
+        if matches!(transfer.roi, Some(Roi::Rect(_))) {
+            transfer.roi = None;
+        }
         transfer.snapshot = None;
         transfer.snapshot_byte_lut_unscaled = None;
         transfer.snapshot_lut = None;
@@ -1409,6 +1409,8 @@ impl PluginBridge {
                 "{},{},{},{}",
                 rect.x, rect.y, rect.width, rect.height
             ));
+        } else if request.image.roi.is_some() {
+            cmd.arg("--roi").arg("embedded");
         }
         // The TIFF does not carry the current slice (FileSaver never writes
         // it), so ImagePlus's position is transferred explicitly. A filter
@@ -1534,7 +1536,8 @@ impl PluginBridge {
                 ),
             });
         }
-        if image.n_channels != request.image.n_channels
+        if image.roi != request.image.roi
+            || image.n_channels != request.image.n_channels
             || image.n_slices != request.image.n_slices
             || image.n_frames != request.image.n_frames
             || image.slice_labels != request.image.slice_labels
@@ -1550,10 +1553,9 @@ impl PluginBridge {
         }
 
         // Document state the Java run does not own is restored from the
-        // request: TIFF does not carry title/selection/position, and the
+        // request: TIFF does not carry title/position, and the
         // current slice of the loaded stack is always 1.
         image.title = request.image.title.clone();
-        image.roi = request.image.roi.clone();
         image.current_slice = request.image.current_slice;
         image.position = request.image.position;
         image.threshold = request.image.threshold.clone();
@@ -1715,7 +1717,7 @@ pub fn validate_filter_request(doc: &ImageDocument) -> Result<(), PluginFilterIn
 
     match &doc.roi {
         None => {}
-        Some(Roi::Rect(rect)) => {
+        Some(Roi::Rect(rect) | Roi::Oval(rect)) => {
             if rect.width <= 0 || rect.height <= 0 {
                 return Err(PluginFilterInputError::UnsupportedRoi {
                     detail: format!(
@@ -1739,16 +1741,8 @@ pub fn validate_filter_request(doc: &ImageDocument) -> Result<(), PluginFilterIn
                 });
             }
         }
-        Some(Roi::Oval(_)) => {
-            return Err(PluginFilterInputError::UnsupportedRoi {
-                detail: "oval selections are not supported".to_string(),
-            });
-        }
-        Some(Roi::Polygon(_) | Roi::Shape(_)) => {
-            return Err(PluginFilterInputError::UnsupportedRoi {
-                detail: "polygon selections are not supported".to_string(),
-            });
-        }
+        Some(Roi::Polygon(path)) => validate_contours(doc, std::slice::from_ref(path))?,
+        Some(Roi::Shape(shape)) => validate_contours(doc, &shape.contours)?,
         Some(Roi::Line(_)) => {
             return Err(PluginFilterInputError::UnsupportedRoi {
                 detail: "line selections are not supported".to_string(),
@@ -1771,6 +1765,29 @@ pub fn validate_filter_request(doc: &ImageDocument) -> Result<(), PluginFilterIn
         }
     }
 
+    Ok(())
+}
+
+fn validate_contours(
+    doc: &ImageDocument,
+    paths: &[ij_core::PolygonRoi],
+) -> Result<(), PluginFilterInputError> {
+    let invalid = |path: &ij_core::PolygonRoi| {
+        if path.xpoints.len() < 3
+            || path.xpoints.len() != path.ypoints.len()
+            || path.xpoints.iter().any(|&x| x < 0 || x as u32 > doc.width)
+            || path.ypoints.iter().any(|&y| y < 0 || y as u32 > doc.height)
+        {
+            return true;
+        }
+        let (_, _, width, height) = path.bounds();
+        width == 0 || height == 0
+    };
+    if paths.is_empty() || paths.iter().any(invalid) {
+        return Err(PluginFilterInputError::UnsupportedRoi {
+            detail: "invalid or out-of-bounds selection contour".to_string(),
+        });
+    }
     Ok(())
 }
 

@@ -11,6 +11,8 @@ pub struct EnhanceOptions {
     pub saturated: f64,
     pub normalize: bool,
     pub update: bool,
+    pub equalize: bool,
+    pub classic: bool,
     pub process_all: bool,
     pub use_stack_histogram: bool,
 }
@@ -20,6 +22,8 @@ impl Default for EnhanceOptions {
             saturated: 0.35,
             normalize: false,
             update: false,
+            equalize: false,
+            classic: false,
             process_all: false,
             use_stack_histogram: false,
         }
@@ -90,6 +94,34 @@ impl Histogram {
             bins[i] += 1;
         }
         Self { bins, origin, step }
+    }
+
+    fn equalization_table(&self, classic: bool) -> Vec<u16> {
+        let max = self.bins.len() - 1;
+        let weight = |i: usize| {
+            let count = self.bins[i];
+            if classic || count < 2 {
+                count as f64
+            } else {
+                (count as f64).sqrt()
+            }
+        };
+        let mut sum = weight(0);
+        for i in 1..max {
+            sum += 2. * weight(i);
+        }
+        sum += weight(max);
+        let scale = max as f64 / sum;
+        let mut table = vec![0; max + 1];
+        sum = weight(0);
+        for (i, value) in table.iter_mut().enumerate().take(max).skip(1) {
+            let delta = weight(i);
+            sum += delta;
+            *value = crate::java_round_to_i32(sum * scale) as u16;
+            sum += delta;
+        }
+        table[max] = max as u16;
+        table
     }
 
     fn limits(&self, saturated: f64) -> Option<DisplayRange> {
@@ -163,13 +195,89 @@ impl ImageDocument {
         } else {
             self.clear_snapshot();
         }
+        let normalize = options.normalize || (options.process_all && !options.equalize);
+        if options.equalize {
+            self.equalize_histogram(options, &region);
+        } else {
+            self.stretch_histogram(options, &region, normalize);
+        }
+        if normalize {
+            let max = match self.plane() {
+                PixelPlane::Gray32(_) => 1.,
+                PixelPlane::Gray16(_) => 65535.,
+                _ => 255.,
+            };
+            self.set_display_range(DisplayRange { min: 0., max });
+        }
+        Ok(())
+    }
+
+    fn equalize_histogram(&mut self, options: EnhanceOptions, region: &FilterRegion) {
+        if matches!(self.plane(), PixelPlane::Gray32(_)) {
+            return;
+        }
+        // Stack processors start with a full ROI. Without "use", the first
+        // histogram is reused for every slice (ContrastEnhancer.java 262-275).
+        let histogram = if options.use_stack_histogram {
+            Histogram::new(&self.slices, region, self.width)
+        } else if options.process_all {
+            let full = FilterRegion {
+                x: 0,
+                y: 0,
+                width: self.width,
+                height: self.height,
+                mask: None,
+            };
+            Histogram::new(&self.slices[..1], &full, self.width)
+        } else {
+            Histogram::new(std::slice::from_ref(self.plane()), region, self.width)
+        };
+        let table = histogram.equalization_table(options.classic);
+        let current = self.current_slice_index();
+        let targets = if options.process_all {
+            0..self.stack_size()
+        } else {
+            current..current + 1
+        };
+        for plane in &mut self.slices[targets] {
+            let len = plane.len();
+            apply_table(plane, &table, 0..len);
+        }
+        // Stack.getProcessor uses one-based indices (ContrastEnhancer.java 282).
+        let index = if options.process_all {
+            self.stack_size() / 2 - 1
+        } else {
+            current
+        };
+        match &self.slices[index] {
+            PixelPlane::Gray16(p) => {
+                let mut range = crate::gray16_display_range(p);
+                if range.min == 0. && range.max == 0. {
+                    if let PixelPlane::Gray16(p) = self.plane() {
+                        range = crate::gray16_display_range(p);
+                    }
+                }
+                self.set_display_range(range);
+            }
+            PixelPlane::Gray8(_) | PixelPlane::Color256 { .. } => {
+                self.set_display_range(DisplayRange { min: 0., max: 255. })
+            }
+            _ => {}
+        }
+    }
+
+    fn stretch_histogram(
+        &mut self,
+        options: EnhanceOptions,
+        region: &FilterRegion,
+        normalize: bool,
+    ) {
         let rgb = matches!(self.plane(), PixelPlane::ColorRgb(_));
-        let normalize = options.normalize || options.process_all;
         // The ROI flag is read before Process all forces Normalize (lines 80-94).
         let selected = !options.update && (options.normalize || rgb);
         let stack = options
             .use_stack_histogram
-            .then(|| Histogram::new(&self.slices, &region, self.width));
+            .then(|| Histogram::new(&self.slices, region, self.width));
         let current = self.current_slice_index();
         let targets = if options.process_all {
             0..self.stack_size()
@@ -209,7 +317,7 @@ impl ImageDocument {
                     })
                     .collect();
                 if selected {
-                    apply_table(plane, &table, indices(&region, self.width));
+                    apply_table(plane, &table, indices(region, self.width));
                 } else {
                     let len = plane.len();
                     apply_table(plane, &table, 0..len);
@@ -223,14 +331,5 @@ impl ImageDocument {
                 self.set_display_range(limits);
             }
         }
-        if normalize {
-            let max = match self.plane() {
-                PixelPlane::Gray32(_) => 1.,
-                PixelPlane::Gray16(_) => 65535.,
-                _ => 255.,
-            };
-            self.set_display_range(DisplayRange { min: 0., max });
-        }
-        Ok(())
     }
 }

@@ -391,7 +391,7 @@ exit 3",
 #[test]
 fn a_pre_cancelled_token_skips_document_validation_and_tiff_transfer() {
     let mut image = ImageDocument::new_ramp_8bit("pre-cancel", 8, 8).expect("ramp");
-    image.set_oval_roi(1, 1, 4, 4).expect("oval");
+    image.set_oval_roi(-1, 1, 4, 4).expect("oval");
     let request = PluginFilterRequest::new("fixtures.RectInvertFilter", "", image)
         .with_classpath_entry(fixture_jar_path());
     let bridge = bridge_with_runner(&repo_root().join("tools/plugin-host/run_host.sh"));

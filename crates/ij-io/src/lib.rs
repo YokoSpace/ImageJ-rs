@@ -16,6 +16,7 @@ pub use raster_formats::{
     save_png,
 };
 pub use raw::{RawOptions, RawType, load_raw, save_raw};
+pub use raster_formats::{load_text_image, save_text_image};
 
 #[derive(Debug, Error)]
 pub enum IoError {

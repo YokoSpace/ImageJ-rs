@@ -35,12 +35,15 @@ pub mod calibrate;
 mod transform_dialogs;
 pub use adjust_dialogs::PendingStackBinaryDialog;
 mod close_guard;
+mod macro_editor;
+pub use macro_editor::MacroEditor;
 mod histogram_window;
 mod image_window;
 mod menu;
 mod channels;
 mod merge_channels_dialog;
 mod new_image_dialog;
+mod raw_dialog;
 mod plugin_ops;
 mod plugins_ui;
 mod shortcuts;
@@ -176,7 +179,9 @@ pub struct AnimationState {
 }
 
 pub struct ImageJApp {
+    pub macro_editor: MacroEditor,
     pub text_selection: Option<(ImageId, i32, i32, String, ij_core::RectRoi)>,
+    pub(crate) raw_dialog: Option<(PathBuf, ij_io::RawOptions)>,
     pub session: Session,
     pub active_tool: Tool,
     pub status_message: String,
@@ -242,6 +247,8 @@ impl ImageJApp {
 
     pub fn new() -> Self {
         Self {
+            macro_editor: MacroEditor::default(),
+            raw_dialog: None,
             session: Session::new(),
             active_tool: Tool::Rectangle,
             status_message: "ImageJ 1.54u ready".to_string(),
@@ -287,7 +294,21 @@ impl ImageJApp {
     }
 
     pub fn set_active_window(&mut self, id: ImageId) -> Result<(), SessionError> {
-        self.session.set_active_image(id)
+        let changed = self.active_image_id() != Some(id);
+        self.session.set_active_image(id)?;
+        if changed {
+            self.record_active_window();
+        }
+        Ok(())
+    }
+
+    fn record_active_window(&mut self) {
+        if self.macro_editor.record_focus && !self.macro_editor.running() {
+            if let Ok(doc) = self.session.active_doc() {
+                let title = serde_json::to_string(&doc.title).unwrap();
+                self.session.macro_recorder.push(format!("selectImage({title});"));
+            }
+        }
     }
 
     /// Activates the specified image in the session and requests viewport focus
@@ -338,12 +359,24 @@ impl ImageJApp {
     }
 
     pub fn open_image_file(&mut self, path: PathBuf) -> Result<ImageId, SessionError> {
+        self.open_file_command(path.clone(), Command::OpenImage { path })
+    }
+
+    pub fn import_raw(&mut self, path: PathBuf, options: ij_io::RawOptions) -> Result<ImageId, SessionError> {
+        self.open_file_command(path.clone(), Command::ImportRaw { path, options })
+    }
+
+    pub fn import_text_image(&mut self, path: PathBuf) -> Result<ImageId, SessionError> {
+        self.open_file_command(path.clone(), Command::ImportTextImage { path })
+    }
+
+    fn open_file_command(&mut self, path: PathBuf, command: Command) -> Result<ImageId, SessionError> {
         if let Some(err) = self.reject_while_closing("Open") {
             return Err(err);
         }
         let outcome = match self
             .session
-            .dispatch(Command::OpenImage { path: path.clone() })
+            .dispatch(command)
         {
             Ok(o) => o,
             Err(e) => {
@@ -383,6 +416,19 @@ impl ImageJApp {
     pub fn save_active_jpeg(&mut self, path: PathBuf) -> Result<(), SessionError> {
         self.save_active_command(path.clone(), Command::SaveJpeg { path })
     }
+
+    pub fn save_active_gif(&mut self, path: PathBuf) -> Result<(), SessionError> {
+        self.save_active_command(path.clone(), Command::SaveGif { path })
+    }
+
+    pub fn save_active_raw(&mut self, path: PathBuf, little_endian: bool) -> Result<(), SessionError> {
+        self.save_active_command(path.clone(), Command::SaveRaw { path, little_endian })
+    }
+
+    pub fn save_active_text_image(&mut self, path: PathBuf) -> Result<(), SessionError> {
+        self.save_active_command(path.clone(), Command::SaveTextImage { path })
+    }
+
     pub fn save_active_bmp(&mut self, path: PathBuf) -> Result<(), SessionError> {
         self.save_active_command(path.clone(), Command::SaveBmp { path })
     }

@@ -76,7 +76,7 @@ impl ImageJApp {
     }
 
     pub fn any_dirty(&self) -> bool {
-        self.session.any_dirty()
+        self.session.any_dirty() || self.macro_editor.dirty() || self.macro_editor.running()
     }
 
     /// True while a modal close/quit confirmation is unresolved.
@@ -188,6 +188,10 @@ impl ImageJApp {
     /// preserves every document. Dirty windows are prompted in order.
     /// Returns true if app can quit immediately.
     pub fn request_quit(&mut self) -> bool {
+        if self.macro_editor.running() || self.macro_editor.dirty() {
+            self.macro_editor.request_close(true);
+            return false;
+        }
         if self.pending_revert.is_some() {
             self.status_message = "Quit ignored: resolve revert confirmation first".into();
             return false;

@@ -13,6 +13,8 @@ fn color(table: &[u8], i: usize) -> Result<u32, IoError> {
     Ok(u32::from_be_bytes([255, c[0], c[1], c[2]]))
 }
 
+/// Single-frame GIFs retain palette indices, without a separate transparency channel.
+/// Animation delays and loop counts are not retained.
 pub fn load_gif(path: impl AsRef<Path>) -> Result<ImageDocument, IoError> {
     let path = path.as_ref();
     let mut opts = DecodeOptions::new();
@@ -110,6 +112,7 @@ pub fn load_gif(path: impl AsRef<Path>) -> Result<ImageDocument, IoError> {
 }
 
 /// Writes all slices. Timing, overlay flattening and transparent-index preferences are not exported.
+/// RGB quantization uses the gif encoder and may differ from Java for more than 256 colors.
 pub fn save_gif(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoError> {
     current_plane(doc)?;
     let w = u16::try_from(doc.width).map_err(invalid)?;

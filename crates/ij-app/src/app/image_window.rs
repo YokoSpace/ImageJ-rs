@@ -112,6 +112,8 @@ impl ImageJApp {
             ));
         }
 
+        self.poll_macro();
+        self.show_macro_editor(ctx);
         self.poll_plugin_filter();
         if self.is_plugin_filter_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

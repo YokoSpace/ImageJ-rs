@@ -455,9 +455,9 @@ fn test_unsupported_document_inputs_rejected_without_modifications() {
     }
     assert_eq!(capture_snapshot(&app, id_16), before_16);
 
-    // 3. Oval ROI
+    // 3. Out-of-bounds oval ROI
     let (mut app_oval, id_oval) = setup_app_with_ramp("oval-doc", 20, 20);
-    app_oval.dispatch_oval_roi(2, 2, 8, 8).unwrap();
+    app_oval.dispatch_oval_roi(-2, 2, 8, 8).unwrap();
     let before_oval = capture_snapshot(&app_oval, id_oval);
 
     let res_oval = app_oval.dispatch_plugin_filter_sync(

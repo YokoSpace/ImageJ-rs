@@ -3,6 +3,8 @@ pub mod binary_morphology;
 mod channels;
 pub mod contrast;
 pub mod enhance;
+mod background;
+pub use background::BackgroundOptions;
 pub mod edit;
 pub mod fft;
 pub mod filters;

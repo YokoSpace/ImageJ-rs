@@ -116,6 +116,7 @@ impl ImageJApp {
                     self.image_views.insert(id, ImageView::new(width, height));
                     self.status_message = format!("Projected \"{title}\"");
                 }
+                self.record_active_window();
                 let _ = self.activate_image_window(id, ctx);
                 Ok(Some(id))
             }

@@ -1,3 +1,5 @@
+mod text_image;
+pub use text_image::{load_text_image, save_text_image};
 mod gif_io;
 pub use gif_io::{load_gif, save_gif};
 use super::{IoError, load_tiff, write_atomic};
@@ -326,6 +328,7 @@ fn load_bmp(path: &Path) -> Result<ImageDocument, IoError> {
     )?)
 }
 
+/// Exports the active slice as 24-bit RGB or 8-bit indexed BMP. Composite and overlay flattening are unsupported.
 pub fn save_bmp(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoError> {
     use image::ExtendedColorType::{L8, Rgb8};
     let mut bytes = Vec::new();

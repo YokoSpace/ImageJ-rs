@@ -342,7 +342,7 @@ fn prepare_uses_the_bridge_preflight_validator_before_any_child_can_start() {
     ));
 
     let mut oval = ImageDocument::new_ramp_8bit("oval", 16, 12).expect("oval");
-    oval.set_oval_roi(2, 2, 6, 4).unwrap();
+    oval.set_oval_roi(-2, 2, 6, 4).unwrap();
     cases.push(("oval ROI", oval));
 
     let mut clipped = ImageDocument::new_ramp_8bit("clipped", 16, 12).expect("clipped");

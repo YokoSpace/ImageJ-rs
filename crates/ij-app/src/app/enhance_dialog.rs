@@ -27,10 +27,22 @@ impl ImageJApp {
         }
         self.dialogs.enhance_defaults = EnhanceOptions {
             saturated: options.saturated.clamp(0., 100.),
+            equalize: options.equalize,
             ..Default::default()
         };
         match self.session.dispatch(Command::EnhanceContrast { options }) {
-            Ok(_) => self.status_message = "Enhance Contrast".into(),
+            Ok(_) => {
+                self.status_message = "Enhance Contrast".into();
+                if options.equalize
+                    && self
+                        .session
+                        .get_image(id)
+                        .is_some_and(|doc| matches!(doc.plane(), PixelPlane::Gray32(_)))
+                {
+                    self.dialogs.last_error =
+                        Some("Equalization of 32-bit images not supported.".into());
+                }
+            }
             Err(e) => self.dialogs.last_error = Some(e.to_string()),
         }
     }
@@ -82,6 +94,7 @@ impl ImageJApp {
                             },
                         );
                     }
+                    ui.checkbox(&mut options.equalize, "Equalize histogram");
                     if !composite && doc.stack_size() > 1 {
                         ui.checkbox(
                             &mut options.process_all,
@@ -90,7 +103,10 @@ impl ImageJApp {
                         ui.checkbox(&mut options.use_stack_histogram, "Use stack histogram");
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
+                        if ui.button("OK").clicked()
+                            || (answer.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        {
+                            options.classic = ui.input(|i| i.modifiers.alt);
                             answer = Some(true);
                         }
                         if ui.button("Cancel").clicked() {

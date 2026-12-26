@@ -30602,7 +30602,8 @@ fn parity_raw() {
         format!("2 {} {}\n{} {}", a[0], a[1], b[0], b[1])
     );
 
-    ij_io::save_raw(&path, &doc, false, true).unwrap();
+    assert!(doc.is_signed16());
+    ij_io::save_raw(&path, &doc, false).unwrap();
     assert_eq!(
         std::fs::read(&path).unwrap(),
         [128, 0, 255, 255, 0, 0, 127, 255]
@@ -30657,7 +30658,7 @@ fn parity_raw() {
             ),
         ] {
             let doc = ImageDocument::new("raw", 2, 1, plane).unwrap();
-            ij_io::save_raw(&path, &doc, little_endian, false).unwrap();
+            ij_io::save_raw(&path, &doc, little_endian).unwrap();
             assert_eq!(
                 load_raw(
                     &path,
@@ -30671,6 +30672,44 @@ fn parity_raw() {
                 .unwrap()
                 .plane(),
                 doc.plane()
+            );
+        }
+    }
+}
+
+#[test]
+fn parity_enhance_equalize_weighted_and_alt() {
+    use ij_core::enhance::EnhanceOptions;
+    let base = EnhanceOptions {
+        equalize: true,
+        ..Default::default()
+    };
+    for kind in [8, 16, 24] {
+        let mut doc = enhance_fixture(kind, false);
+        for classic in [false, true] {
+            check_enhance_contrast(
+                &doc,
+                if classic { r#"setKeyDown("alt");"# } else { "" },
+                "saturated=0.35 equalize",
+                EnhanceOptions { classic, ..base },
+            );
+        }
+        doc.set_rect_roi(2, 0, 5, 1).unwrap();
+        check_enhance_contrast(
+            &doc,
+            "makeRectangle(2,0,5,1);",
+            "saturated=0.35 equalize",
+            base,
+        );
+        if kind != 24 {
+            check_enhance_contrast(
+                &doc,
+                "makeRectangle(2,0,5,1);",
+                "saturated=0.35 normalize equalize",
+                EnhanceOptions {
+                    normalize: true,
+                    ..base
+                },
             );
         }
     }
@@ -30696,4 +30735,271 @@ fn composite_clipped_crop() {
         format!("CROP={},{},9,{x},{y},{w},{h}", doc.width, doc.height)
     );
     assert_eq!(doc.plane(), &PixelPlane::Gray8(vec![0]));
+}
+
+#[test]
+fn parity_enhance_equalize_stack_first_or_shared_histogram() {
+    use ij_core::enhance::EnhanceOptions;
+    for kind in [8, 16, 24] {
+        let mut doc = enhance_fixture(kind, true);
+        doc.set_slice(2).unwrap();
+        for (process_all, use_stack_histogram, args) in [
+            (true, false, "process_all"),
+            (true, true, "process_all use"),
+            (false, true, "use"),
+        ] {
+            check_enhance_contrast(
+                &doc,
+                "",
+                &format!("saturated=0.35 equalize {args}"),
+                EnhanceOptions {
+                    equalize: true,
+                    process_all,
+                    use_stack_histogram,
+                    ..Default::default()
+                },
+            );
+        }
+        doc.set_rect_roi(2, 0, 5, 1).unwrap();
+        check_enhance_contrast(
+            &doc,
+            "makeRectangle(2,0,5,1);",
+            "saturated=0.35 equalize process_all",
+            EnhanceOptions {
+                equalize: true,
+                process_all: true,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn parity_enhance_equalize_float_message_and_normalize_range() {
+    use ij_core::enhance::EnhanceOptions;
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for normalize in [false, true] {
+        let source = enhance_fixture(32, false);
+        let args = if normalize {
+            "normalize equalize"
+        } else {
+            "equalize"
+        };
+        let java = bridge
+            .run_macro_on_image(
+                &source,
+                &format!(
+                    r#"setMinAndMax(4,9);
+            run("Enhance Contrast...", "saturated=0.35 {args}");
+            getMinAndMax(m,x);print("RANGE="+m+","+x);"#
+                ),
+            )
+            .unwrap();
+        assert!(java
+            .stdout
+            .contains("Equalization of 32-bit images not supported."));
+        let mut doc = source.clone();
+        doc.set_display_range(DisplayRange { min: 4., max: 9. });
+        doc.enhance_contrast(EnhanceOptions {
+            normalize,
+            equalize: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(doc.slices, source.slices);
+        assert_eq!(
+            oracle_line(&java.stdout, "RANGE="),
+            format!("RANGE={},{}", doc.display_range.min, doc.display_range.max)
+        );
+    }
+}
+
+#[test]
+fn parity_text_image() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("matrix.txt");
+    std::fs::write(&path, "x,y,z\r\n1.23456,-2,NaN\n\n3\t4 +5e0\n").unwrap();
+    for (precision, ext) in [(3, "csv"), (1, "txt"), (-2, "txt")] {
+        let java = dir.path().join(format!("java.{ext}"));
+        let rust = dir.path().join(format!("rust.{ext}"));
+        let out=bridge.eval_macro(&format!(r#"run("Text Image... ", "open=[{}]"); print(bitDepth,getWidth(),getHeight()); run("Set Measurements...", "decimal={} {}"); saveAs("Text Image","{}");"#,path.display(),i32::abs(precision),if precision<0 {"scientific"}else{""},java.display())).unwrap();
+        let doc = ij_io::load_text_image(&path).unwrap();
+        let PixelPlane::Gray32(values) = doc.plane() else {
+            panic!()
+        };
+        assert!(values[2].is_nan());
+        assert_eq!(
+            out.stdout.trim(),
+            format!("32 {} {}", doc.width, doc.height)
+        );
+        ij_io::save_text_image(&rust, &doc, precision).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(rust).unwrap(),
+            std::fs::read_to_string(java).unwrap()
+        );
+    }
+    std::fs::write(&path, "1 2\n3\n").unwrap();
+    assert!(ij_io::load_text_image(&path).is_err());
+    std::fs::write(&path, "1 2\n3").unwrap();
+    assert_eq!(
+        ij_io::load_text_image(&path).unwrap().plane(),
+        &PixelPlane::Gray32(vec![1., 2.])
+    );
+}
+
+fn background_case(depth: u32, radius: f64, flags: u8, stack: bool) {
+    let (w, h) = if flags & 1 == 0 { (37, 29) } else { (32, 24) };
+    let planes = (0..if stack { 3 } else { 1 })
+        .map(|z| {
+            let raw: Vec<_> = (0..w * h)
+                .map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    (12 + 2 * x
+                        + y
+                        + z * 7
+                        + if (x == 0 || x == w - 1) && (y == 0 || y == h - 1) || i == w * h / 2 {
+                            100
+                        } else {
+                            0
+                        }) as u8
+                })
+                .collect();
+            match depth {
+                8 => PixelPlane::Gray8(raw),
+                16 => PixelPlane::Gray16(raw.iter().map(|&p| u16::from(p) * 257).collect()),
+                24 => PixelPlane::ColorRgb(
+                    raw.iter()
+                        .enumerate()
+                        .map(|(i, &v)| u32::from_be_bytes([255, v, 230 - v, (i * 7) as u8]))
+                        .collect(),
+                ),
+                32 => PixelPlane::Gray32(
+                    raw.iter()
+                        .enumerate()
+                        .map(|(i, &p)| {
+                            if i == 112 || (250..260).contains(&i) {
+                                f32::NAN
+                            } else {
+                                p as f32 * 0.375 - 22.25
+                            }
+                        })
+                        .collect(),
+                ),
+                _ => unreachable!(),
+            }
+        })
+        .collect();
+    let mut doc = ImageDocument::new_stack("background", w, h, planes).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.tif");
+    let output = dir.path().join("output.tif");
+    save_tiff(&input, &doc).unwrap();
+    let mut options = format!("rolling={radius}");
+    for (bit, name) in [
+        (1, " light"),
+        (16, " separate"),
+        (2, " create"),
+        (8, " sliding"),
+        (4, " disable"),
+    ] {
+        if flags & bit != 0 {
+            options.push_str(name);
+        }
+    }
+    let whole_stack = stack && flags & 2 != 0;
+    if stack {
+        options.push_str(if whole_stack { " stack" } else { " slice" });
+        doc.set_slice(2).unwrap();
+    }
+    let roi = if flags & 1 == 0 {
+        doc.set_rect_roi(4, 5, 11, 9).unwrap();
+        "makeRectangle(4,5,11,9);"
+    } else {
+        doc.set_oval_roi(4, 5, 11, 9).unwrap();
+        "makeOval(4,5,11,9);"
+    };
+    let command = format!(r#"run("Subtract Background...", "{options}");"#);
+    let script = format!(
+        r#"open("{}");setSlice({});{roi}{command}run("Select None");saveAs("Tiff","{}");close();"#,
+        input.display(),
+        if stack { 2 } else { 1 },
+        output.display()
+    );
+    let java = JavaOracleBridge::locate_from_repo_root(repo_root())
+        .unwrap()
+        .eval_macro(&script)
+        .unwrap();
+    let expected = load_tiff(&output).unwrap_or_else(|e| panic!("{e}: {java:?}"));
+    let mut session = Session::new();
+    let selection = doc.roi.clone();
+    session.insert_doc(doc);
+    session
+        .dispatch(Command::SubtractBackground {
+            options: ij_core::BackgroundOptions {
+                radius,
+                light: flags & 1 != 0,
+                create: flags & 2 != 0,
+                disable_smoothing: flags & 4 != 0,
+                sliding: flags & 8 != 0,
+                separate: flags & 16 != 0,
+            },
+            whole_stack,
+        })
+        .unwrap();
+    let actual = session.active_doc().unwrap();
+    assert_eq!(actual.roi, selection);
+    assert_eq!(actual.slices.len(), expected.slices.len());
+    for (a, b) in actual.slices.iter().zip(&expected.slices) {
+        let values = |p: &PixelPlane| -> Vec<u32> {
+            match p {
+                PixelPlane::Gray8(v) => v.iter().map(|&x| x.into()).collect(),
+                PixelPlane::Gray16(v) => v.iter().map(|&x| x.into()).collect(),
+                PixelPlane::Gray32(v) => v
+                    .iter()
+                    .map(|&x| {
+                        if x.is_nan() {
+                            f32::NAN.to_bits()
+                        } else {
+                            x.to_bits()
+                        }
+                    })
+                    .collect(),
+                PixelPlane::ColorRgb(v) => v.clone(),
+                _ => unreachable!(),
+            }
+        };
+        for (i, (x, y)) in values(a).iter().zip(values(b)).enumerate() {
+            assert_eq!(*x, y, "{depth} {command} pixel {i}");
+        }
+    }
+    assert_eq!(session.macro_recorder.as_slice(), &[command]);
+}
+
+#[test]
+fn rolling_background_parity() {
+    for r in [0.5, 1., 9.99, 10., 10.01, 30., 30.01, 100., 100.01] {
+        background_case(32, r, 6, false);
+    }
+    for depth in [8, 16, 32] {
+        for flags in 0..8 {
+            background_case(depth, 12.5, flags, flags == 0 || flags == 3);
+        }
+    }
+}
+
+#[test]
+fn sliding_paraboloid_grayscale_parity() {
+    for depth in [8, 16, 32] {
+        for flags in 8..16 {
+            background_case(depth, 12.5, flags, false);
+        }
+    }
+}
+
+#[test]
+fn rgb_background_brightness_and_separate_parity() {
+    for flags in 0..32 {
+        background_case(24, 12.5, flags, flags == 26);
+    }
 }

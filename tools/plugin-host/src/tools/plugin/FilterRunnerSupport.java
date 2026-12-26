@@ -22,7 +22,7 @@ import java.util.Arrays;
  *
  * Supported: 8-bit grayscale or indexed color, 16-bit grayscale, 32-bit float and RGB images,
  * including composite hyperstacks, with an optional in-bounds
- * rectangular ROI, spatial calibration, and display range metadata
+ * area ROI, spatial calibration, and display range metadata
  * that survives the TIFF round trip unchanged. PlugInFilterRunner itself
  * decides between the whole stack (DOES_STACKS) and the single current slice.
  * Everything else is rejected before an output file is published. The actual
@@ -87,7 +87,7 @@ final class FilterRunnerSupport {
         configureRoi(imp, roiSpec);
         configureCurrentSlice(imp, currentSliceSpec);
 
-        Roi inputRoi = copyRoi(imp.getRoi());
+        byte[] inputRoi = selectionBytes(imp.getRoi());
         int[] dimensions = imp.getDimensions();
         int[] position = new int[]{imp.getC(), imp.getZ(), imp.getT()};
         int current = imp.getCurrentSlice();
@@ -263,11 +263,17 @@ final class FilterRunnerSupport {
 
     private static void configureRoi(ImagePlus imp, String roiSpec) {
         Roi existing = imp.getRoi();
+        if ("embedded".equals(roiSpec)) {
+            if (existing == null || !existing.isArea()
+                    || !new java.awt.Rectangle(imp.getWidth(), imp.getHeight()).contains(existing.getBounds()))
+                throw new UnsupportedFilterException("expected an in-bounds embedded area selection");
+            return;
+        }
         if (roiSpec == null) {
             if (existing != null) {
                 throw new UnsupportedFilterException(
                         "input image already contains a selection; the narrow host only "
-                        + "accepts an explicit rectangular --roi");
+                        + "accepts a selection with explicit --roi");
             }
             return;
         }
@@ -306,15 +312,15 @@ final class FilterRunnerSupport {
         Roi installed = imp.getRoi();
         if (installed == null || installed.getType() != Roi.RECTANGLE) {
             throw new UnsupportedFilterException(
-                    "the narrow host supports only rectangular selections");
+                    "could not install the requested rectangle");
         }
     }
 
-    private static Roi copyRoi(Roi roi) {
-        if (roi == null) {
-            return null;
-        }
-        return new Roi(roi.getBounds());
+    private static byte[] selectionBytes(Roi roi) {
+        byte[] bytes = ij.io.RoiEncoder.saveAsByteArray(roi);
+        if (roi != null && bytes == null)
+            throw new UnsupportedFilterException("could not encode selection");
+        return bytes;
     }
 
     private static void validateOutputImage(
@@ -325,7 +331,7 @@ final class FilterRunnerSupport {
             int expectedStackSize,
             double expectedDisplayMin,
             double expectedDisplayMax,
-            Roi inputRoi,
+            byte[] inputRoi,
             byte[] inputLut) {
         if (imp.getType() != expectedType) {
             throw new UnsupportedFilterException(
@@ -356,17 +362,10 @@ final class FilterRunnerSupport {
             throw new UnsupportedFilterException(
                     "filter changed the image LUT; this spike cannot preserve it");
         }
-        if (!sameRoi(inputRoi, imp.getRoi())) {
+        if (!Arrays.equals(inputRoi, selectionBytes(imp.getRoi()))) {
             throw new UnsupportedFilterException(
                     "filter changed the image selection; the narrow host cannot preserve it");
         }
-    }
-
-    private static boolean sameRoi(Roi a, Roi b) {
-        if (a == null || b == null) {
-            return a == b;
-        }
-        return a.getType() == b.getType() && a.getBounds().equals(b.getBounds());
     }
 
     /**

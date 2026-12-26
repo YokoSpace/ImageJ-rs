@@ -6,7 +6,7 @@ use std::{
 };
 
 /// Fixed-width raw imports. Packed bitmap, planar RGB and virtual stacks are unsupported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RawType {
     U8,
     I16,
@@ -19,7 +19,7 @@ pub enum RawType {
     Bgr,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RawOptions {
     pub width: u32,
     pub height: u32,
@@ -34,6 +34,7 @@ fn invalid() -> IoError {
     IoError::InvalidImage("invalid or excessive raw image layout".into())
 }
 
+/// The layout is explicit. Directory import, white-is-zero, ARGB, ABGR and 24-bit grayscale are unsupported.
 pub fn load_raw(path: impl AsRef<Path>, o: RawOptions) -> Result<ImageDocument, IoError> {
     use RawType::*;
     let path = path.as_ref();
@@ -127,22 +128,25 @@ pub fn load_raw(path: impl AsRef<Path>, o: RawOptions) -> Result<ImageDocument, 
             start = start.checked_add(stride).ok_or_else(invalid)?
         }
     }
-    Ok(ImageDocument::new_stack(
+    let mut doc = ImageDocument::new_stack(
         path.file_name().unwrap_or_default().to_string_lossy(),
         o.width,
         o.height,
         slices,
-    )?)
+    )?;
+    if o.kind == I16 {
+        doc.density = Some(ij_core::DensityCalibration::signed16());
+    }
+    Ok(doc)
 }
 
 /// FileSaver writes consecutive planes without the original header or gaps.
-/// Signedness is explicit until the shared density calibration model is available.
 pub fn save_raw(
     path: impl AsRef<Path>,
     doc: &ImageDocument,
     little_endian: bool,
-    signed16: bool,
 ) -> Result<(), IoError> {
+    let signed16 = doc.is_signed16();
     let mut out = Vec::new();
     let n = doc.width as usize * doc.height as usize;
     if n == 0 || doc.slices.is_empty() {

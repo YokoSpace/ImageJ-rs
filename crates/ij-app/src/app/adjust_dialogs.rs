@@ -358,6 +358,8 @@ impl ImageJApp {
             self.render_duplicate_dialog(ctx);
         }
 
+        self.render_raw_dialog(ctx);
+
         if self.dialogs.new_image.open {
             self.render_new_image_dialog(ctx);
         }
