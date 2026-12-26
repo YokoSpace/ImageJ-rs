@@ -2493,17 +2493,14 @@ impl Session {
                 Ok(CommandOutcome::Updated)
             }
             Command::PreviewThreshold { lower, upper } => {
-                self.active_doc_mut()?.threshold = Some(ThresholdLevels { lower, upper });
-                Ok(CommandOutcome::Thresholded(ThresholdLevels {
-                    lower,
-                    upper,
-                }))
+                let levels = self.active_doc_mut()?.set_threshold(ThresholdLevels { lower, upper });
+                Ok(CommandOutcome::Thresholded(levels))
             }
             Command::SetThreshold { lower, upper } => {
                 let upper = upper.max(lower);
-                let levels = ThresholdLevels { lower, upper };
                 let is_float = matches!(self.active_doc()?.plane(), PixelPlane::Gray32(_));
-                self.active_doc_mut()?.threshold = Some(levels);
+                let levels = self.active_doc_mut()?.set_threshold(ThresholdLevels { lower, upper });
+                let ThresholdLevels { lower, upper } = levels;
                 // ThresholdAdjuster.java 800-819 records floating thresholds
                 // through Recorder.record(double,double), and integer ones as raw.
                 let recorded = if is_float {
@@ -2619,7 +2616,7 @@ impl Session {
             }
             Command::ResetThreshold => {
                 let doc = self.active_doc_mut()?;
-                doc.threshold = None;
+                doc.reset_threshold();
                 // ThresholdAdjuster.reset calls Recorder.record("resetThreshold")
                 // (ThresholdAdjuster.java 740-745).
                 self.macro_recorder.push("resetThreshold();".into());

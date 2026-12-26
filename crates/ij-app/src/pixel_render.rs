@@ -147,7 +147,18 @@ fn render_plane(
     let inverted_index = |value: f64, min: f64, scale: f64| ((value - min) * scale).floor() as u8;
     match plane {
         PixelPlane::Gray8(pixels) | PixelPlane::Color256 { pixels, .. } => {
-            let table = if inverted {
+            let table = if let Some(t) = threshold {
+                // ImageProcessor.setThreshold (529-546) truncates byte bounds
+                // for the red overlay and copies other entries from the base LUT.
+                let inside = (t.lower as i32)..=(t.upper as i32);
+                std::array::from_fn(|i| {
+                    if inside.contains(&(i as i32)) {
+                        [255, 0, 0]
+                    } else {
+                        color(i as u8)
+                    }
+                })
+            } else if inverted {
                 let min = f64::from(java_round_to_i32(range.min));
                 let max = f64::from(java_round_to_i32(range.max));
                 let scale = 255.0 / (max - min);
@@ -166,14 +177,7 @@ fn render_plane(
                 })
             };
             for (pixel, &value) in rgba.chunks_exact_mut(4).zip(pixels) {
-                blend(
-                    pixel,
-                    if highlighted(f64::from(value)) {
-                        [255, 0, 0]
-                    } else {
-                        table[value as usize]
-                    },
-                );
+                blend(pixel, table[value as usize]);
             }
         }
         PixelPlane::Gray16(pixels) => {

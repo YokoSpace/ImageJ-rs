@@ -28095,3 +28095,119 @@ fn invert_lut_rejects_rgb_without_pixels_or_recording() {
     assert_eq!(session.get_image(id).unwrap().slices[0], PixelPlane::ColorRgb(vec![0xff112233]));
     assert!(session.macro_recorder.is_empty());
 }
+
+#[test]
+fn parity_lut_and_display_changes_clear_threshold_before_limit_measurements() {
+    let java = JavaOracleBridge::locate_from_repo_root(repo_root())
+        .unwrap()
+        .eval_macro(
+            r#"newImage("m","8-bit black",7,1,1);
+            for(x=0;x<7;x++) setPixel(x,0,8+40*x);
+            run("Set Measurements...", "area mean min limit decimal=3");
+            setMinAndMax(24,211);
+            setThreshold(48,135); check("red");
+            run("Invert LUT"); check("single");
+            setThreshold(48,135); run("Invert LUTs"); check("all");
+            setThreshold(48,135); setMinAndMax(56,180); check("contrast");
+            function check(tag) {
+                getThreshold(lo,hi);
+                run("Measure");
+                print(tag+"="+lo+","+hi+","+getResult("Area",nResults-1)+","+getResult("Mean",nResults-1));
+            }"#,
+        )
+        .unwrap();
+    let pixels = PixelPlane::Gray8(vec![8, 48, 88, 128, 168, 208, 248]);
+    let mut session = Session::new();
+    session.insert_doc(ImageDocument::new("m", 7, 1, pixels.clone()).unwrap());
+    session
+        .dispatch(Command::SetDisplayRange {
+            min: 24.0,
+            max: 211.0,
+        })
+        .unwrap();
+    let mut config = table_config("area mean min decimal=3");
+    config.flags |= MeasurementFlags::LIMIT;
+    for (tag, action) in [
+        ("red", None),
+        ("single", Some(Command::InvertLut)),
+        ("all", Some(Command::InvertLuts)),
+        (
+            "contrast",
+            Some(Command::SetDisplayRange {
+                min: 56.0,
+                max: 180.0,
+            }),
+        ),
+    ] {
+        session
+            .dispatch(Command::SetThreshold {
+                lower: 48.0,
+                upper: 135.0,
+            })
+            .unwrap();
+        if let Some(action) = action {
+            session.dispatch(action).unwrap();
+        }
+        let doc = session.active_doc().unwrap();
+        assert_eq!(doc.plane(), &pixels);
+        let limits = doc.threshold.map_or((-1.0, -1.0), |t| (t.lower, t.upper));
+        let m = doc.measure_with_config(config).unwrap();
+        let actual = format!("{tag}={},{},{},{}", limits.0, limits.1, m.area, m.mean);
+        assert_eq!(actual, oracle_line(&java.stdout, &format!("{tag}=")));
+    }
+}
+
+#[test]
+fn parity_inverted_lut_auto_threshold_uses_the_opposite_histogram_tail() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for depth in [8, 16, 32] {
+        let java = bridge
+            .eval_macro(&format!(
+                r#"newImage("auto","{depth}-bit black",7,1,2);
+            for(s=1;s<=2;s++) {{
+                setSlice(s);
+                for(x=0;x<7;x++) setPixel(x,0,8+40*x);
+            }}
+            run("Invert LUT");
+            opts=newArray("Otsu","Otsu dark","Otsu stack","Otsu dark stack");
+            for(i=0;i<opts.length;i++) {{
+                setAutoThreshold(opts[i]); getThreshold(lo,hi);
+                print("case"+i+"="+d2s(lo,4)+","+d2s(hi,4));
+                resetThreshold();
+            }}"#
+            ))
+            .unwrap();
+        let values = vec![8u8, 48, 88, 128, 168, 208, 248];
+        let plane = match depth {
+            8 => PixelPlane::Gray8(values),
+            16 => PixelPlane::Gray16(values.into_iter().map(u16::from).collect()),
+            _ => PixelPlane::Gray32(values.into_iter().map(f32::from).collect()),
+        };
+        let mut session = Session::new();
+        session.insert_doc(ImageDocument::new_stack("auto", 7, 1, vec![plane; 2]).unwrap());
+        session.dispatch(Command::InvertLut).unwrap();
+        for i in 0..4 {
+            session
+                .dispatch(Command::AutoThreshold {
+                    method: "Otsu".into(),
+                    dark_background: i % 2 == 1,
+                    histogram_16: false,
+                    stack: i >= 2,
+                })
+                .unwrap();
+            let t = session.active_doc().unwrap().threshold.unwrap();
+            let tag = format!("case{i}=");
+            let expected = oracle_line(&java.stdout, &tag).strip_prefix(&tag).unwrap();
+            let (lo, hi) = expected.split_once(',').unwrap();
+            for (value, expected) in [(t.lower, lo), (t.upper, hi)] {
+                // Java renders its ±1e30 sentinel as a decimal power of ten.
+                assert_eq!(
+                    format!("{value:.4}").parse::<f64>().unwrap(),
+                    expected.parse::<f64>().unwrap(),
+                    "{depth}-bit {tag}"
+                );
+            }
+            session.dispatch(Command::ResetThreshold).unwrap();
+        }
+    }
+}

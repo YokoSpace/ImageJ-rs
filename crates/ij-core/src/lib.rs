@@ -2113,6 +2113,8 @@ impl ImageDocument {
     /// CompositeImage.setDisplayRange writes both the current processor range
     /// and the current channel LUT range (CompositeImage.java 678-686).
     pub fn set_display_range(&mut self, range: DisplayRange) {
+        // All grayscale processors discard the threshold in setMinAndMax.
+        self.threshold = None;
         self.byte_lut_unscaled = false;
         self.byte_lut_range = None;
         let composite_mode = self
@@ -2149,8 +2151,18 @@ impl ImageDocument {
         }
     }
 
+    pub fn reset_threshold(&mut self) {
+        self.threshold = None;
+        // ImageProcessor.resetThreshold (777-786) restores baseCM, not
+        // the contrast-adjusted byte LUT, while retaining getMin/getMax.
+        if matches!(self.plane(), PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }) {
+            self.byte_lut_unscaled = true;
+            self.byte_lut_range = None;
+        }
+    }
+
     pub fn rendering_display_range(&self) -> DisplayRange {
-        if self.byte_lut_unscaled
+        if (self.byte_lut_unscaled || self.threshold.is_some())
             && matches!(
                 self.plane(),
                 PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }
@@ -2206,7 +2218,7 @@ impl ImageDocument {
         }
     }
 
-    fn sync_composite_display_range(&mut self, channel_changed: bool) {
+    fn sync_composite_display_range(&mut self, channel_changed: bool, plane_changed: bool) {
         let channel_index = (self.get_channel() - 1) as usize;
         let Some((mode, display_range, cached_range)) =
             self.composite_display.as_mut().and_then(|composite| {
@@ -2222,6 +2234,15 @@ impl ImageDocument {
         else {
             return;
         };
+        // ImagePlus.setSlice installs a LUT on each plane in Composite
+        // mode. Color and Grayscale update on C changes only (2005-2009,
+        // CompositeImage.java 226-238).
+        if (plane_changed && mode == CompositeDisplayMode::Composite)
+            || (channel_changed && (mode == CompositeDisplayMode::Color
+                || display_range.min != 0.0 || display_range.max != 0.0))
+        {
+            self.threshold = None;
+        }
         self.byte_lut_range = None;
         if display_range.min != 0.0 || display_range.max != 0.0 {
             self.display_range = display_range;
@@ -2275,7 +2296,7 @@ impl ImageDocument {
             // ip.setSnapshotPixels(null) (ImagePlus.java 1997-1999).
             self.clear_snapshot();
         }
-        self.sync_composite_display_range(channel_changed);
+        self.sync_composite_display_range(channel_changed, changed);
     }
 
     /// ImagePlus.setPosition(int n) (original_imagej/ij/ImagePlus.java lines
@@ -2303,7 +2324,7 @@ impl ImageDocument {
         self.remember_current_composite_processor_range();
         let previous_channel = self.get_channel();
         self.set_current_slice(index as u32);
-        self.sync_composite_display_range(previous_channel != self.get_channel());
+        self.sync_composite_display_range(previous_channel != self.get_channel(), true);
         // ImagePlus.setSlice calls ip.setSnapshotPixels(null) when it switches
         // processors, so Undo no longer has a snapshot (ImagePlus.java
         // 1997-1999).
@@ -3239,7 +3260,7 @@ impl ImageDocument {
             };
             self.display_range = gray16_display_range(pixels);
             if composite_ranges.is_some() {
-                self.sync_composite_display_range(true);
+                self.sync_composite_display_range(true, true);
             }
         }
         if composite_ranges.is_some() {
@@ -3623,7 +3644,7 @@ impl ImageDocument {
     }
 
     /// Inverts the current display LUT without changing pixels, matching
-    /// `LutLoader.invertLut` (LutLoader.java 162-182). Grayscale documents
+    /// `LutLoader.invertLut` (LutLoader.java 162-182).
     /// Grayscale stacks share a document-level processor LUT; ordinary indexed
     /// planes carry their own palette.
     pub fn invert_lut(&mut self) -> Result<(), CoreError> {
@@ -3634,6 +3655,8 @@ impl ImageDocument {
             }
             _ => {}
         }
+        // ImageProcessor.setColorModel clears minThreshold (187-196).
+        self.threshold = None;
         self.byte_lut_range = None;
         if self.composite_display.is_some() {
             let channel_index = (self.get_channel() - 1) as usize;
@@ -3698,6 +3721,7 @@ impl ImageDocument {
             self.slices[index],
             PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }
         );
+        self.threshold = None;
         self.byte_lut_range = None;
 
         if let Some((mode, channels)) = self

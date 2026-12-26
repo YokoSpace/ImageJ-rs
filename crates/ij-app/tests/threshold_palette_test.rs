@@ -416,3 +416,60 @@ fn stack_palette_manual_threshold_opens_binary_dialog_and_applies_java_mask() {
         assert!(app.session.is_dirty(id));
     }
 }
+
+#[test]
+fn threshold_palette_handles_lut_reset_and_composite_channel_switches() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    for mode in [
+        CompositeDisplayMode::Color,
+        CompositeDisplayMode::Grayscale,
+        CompositeDisplayMode::Composite,
+    ] {
+        let mut doc = ImageDocument::new_hyperstack(
+            "two colors",
+            4,
+            1,
+            vec![PixelPlane::Gray8(vec![8, 48, 120, 210]); 4],
+            2,
+            2,
+            1,
+        )
+        .unwrap();
+        doc.composite_display = Some(CompositeDisplay::new(2, doc.display_range, mode));
+        let mut app = ImageJApp::new();
+        let id = open_document(&mut app, doc);
+        let ctx = Context::default();
+        if mode == CompositeDisplayMode::Composite {
+            // ThresholdAdjuster.setup (430) refuses the blended view.
+            assert!(app.action_enabled(AppAction::Threshold).is_err());
+            render_palette(&ctx, &mut app, vec![]);
+            assert!(app.session.get_image(id).unwrap().threshold.is_none());
+            assert!(ImageJApp::threshold_button_rect(&ctx, "Set").is_none());
+            continue;
+        }
+        app.perform(AppAction::Threshold, &ctx);
+        render_palette(&ctx, &mut app, vec![]);
+        app.session
+            .dispatch(Command::PreviewThreshold {
+                lower: 48.0,
+                upper: 120.0,
+            })
+            .unwrap();
+        click_button(&ctx, &mut app, "Set");
+        assert!(app.session.get_image(id).unwrap().threshold.is_some());
+        app.navigate_position_active(1, 2, 1).unwrap();
+        assert!(app.session.get_image(id).unwrap().threshold.is_some());
+        app.navigate_position_active(2, 2, 1).unwrap();
+        render_palette(&ctx, &mut app, vec![]);
+        assert!(app.session.get_image(id).unwrap().threshold.is_none());
+        click_button(&ctx, &mut app, "Set");
+        app.perform(AppAction::InvertLut, &ctx);
+        render_palette(&ctx, &mut app, vec![]);
+        assert!(app.session.get_image(id).unwrap().threshold.is_none());
+        click_button(&ctx, &mut app, "Reset");
+        assert_eq!(
+            app.session.macro_recorder.last().unwrap(),
+            "resetThreshold();"
+        );
+    }
+}

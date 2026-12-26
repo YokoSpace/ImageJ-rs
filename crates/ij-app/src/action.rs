@@ -607,6 +607,9 @@ impl ImageJApp {
                         }
                         _ => Ok(()),
                     },
+                    Threshold if doc.composite_display.as_ref().is_some_and(|d| d.mode == ij_core::CompositeDisplayMode::Composite) => {
+                        Err("\"Composite\" mode images cannot be thresholded".into())
+                    }
                     Threshold if !matches!(doc.plane(), PixelPlane::Gray8(_) | PixelPlane::Gray16(_) | PixelPlane::Gray32(_)) => Err("Threshold requires a grayscale image".into()),
                     ConvertTo16Bit => match doc.plane() {
                         // ImageConverter.java 59-62 rejects COLOR_256.

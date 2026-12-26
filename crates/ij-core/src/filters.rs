@@ -2748,6 +2748,9 @@ impl ImageDocument {
         histogram_16: bool,
         whole_stack: bool,
     ) -> Result<crate::ThresholdLevels, CoreError> {
+        // ImageProcessor.java 659-669 and IJ.java 1530-1541 classify the
+        // background by displayed brightness, reversing an inverted LUT.
+        let dark_background = dark_background != self.current_lut_is_inverted();
         if whole_stack {
             return self.set_stack_auto_threshold(method, dark_background, histogram_16);
         }
@@ -2799,7 +2802,7 @@ impl ImageDocument {
 
     /// 8-bit `ImageProcessor.setAutoThreshold` path. `addOne` is true because
     /// the method string never carries the "16" keyword here
-    /// (ImageProcessor.java line 606), and a Gray8 LUT is non-inverting.
+    /// (ImageProcessor.java line 606).
     fn auto_threshold_gray8(
         &self,
         pixels: &[u8],
@@ -3271,6 +3274,12 @@ impl ImageDocument {
         let levels = crate::ThresholdLevels { lower, upper };
         self.threshold = Some(self.clamp_threshold_levels(levels));
         Ok(self.threshold.unwrap())
+    }
+
+    pub fn set_threshold(&mut self, levels: crate::ThresholdLevels) -> crate::ThresholdLevels {
+        let levels = self.clamp_threshold_levels(levels);
+        self.threshold = Some(levels);
+        levels
     }
 
     /// Applies the `setThreshold` clamping of the current plane's processor:

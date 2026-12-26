@@ -57,18 +57,11 @@ impl ImageJApp {
         let Some(doc) = self.session.get_image(id) else {
             return;
         };
-        let bit_depth = match doc.plane() {
-            PixelPlane::Gray8(_) => 8,
-            PixelPlane::Gray16(_) => 16,
-            PixelPlane::Gray32(_) => 32,
-            _ => {
-                ui.colored_label(
-                    Color32::from_rgb(220, 80, 80),
-                    "Requires a grayscale image.",
-                );
-                return;
-            }
-        };
+        if let Err(reason) = self.action_enabled(crate::action::AppAction::Threshold) {
+            ui.colored_label(Color32::from_rgb(220, 80, 80), reason);
+            return;
+        }
+        let bit_depth = doc.plane().bit_depth();
         let range = doc.display_range;
         let levels = doc.threshold;
         let has_threshold = levels.is_some();
