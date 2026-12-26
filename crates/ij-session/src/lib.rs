@@ -236,10 +236,10 @@ pub enum Command {
     /// LutLoader.java 162-182). Display-only: pixels and display range are
     /// unchanged and the command does not set `ImagePlus.changes`.
     InvertLut,
-    /// `Image > Color > Invert LUTs` (`InvertAllLuts.txt`). This first unit
-    /// covers single-channel images; multi-channel images are rejected
-    /// explicitly until per-channel LUTs are modeled.
+    /// `Image > Color > Invert LUTs` (`InvertAllLuts.txt`).
     InvertLuts,
+    /// Alt retains the input only for RGB images (ChannelSplitter.java 34-41).
+    SplitChannels { keep_source: bool },
     MakeRectRoi {
         x: i32,
         y: i32,
@@ -2647,6 +2647,17 @@ impl Session {
                 self.dispatch_images_to_stack(ij_core::ImagesToStackOptions::default(), true)
             }
             Command::StackToImages => self.dispatch_stack_to_images(),
+            Command::SplitChannels { keep_source } => {
+                let source_id = self.active_image.ok_or(SessionError::NoActiveImage)?;
+                let source = self.images.get(&source_id).ok_or(SessionError::NoActiveImage)?;
+                let outputs = source.split_channels()?;
+                if !keep_source || !matches!(source.plane(), PixelPlane::ColorRgb(_)) {
+                    self.close_image(source_id);
+                }
+                let ids = outputs.into_iter().map(|doc| self.insert_doc(doc)).collect();
+                self.macro_recorder.push("run(\"Split Channels\");".into());
+                Ok(CommandOutcome::ImagesOpened(ids))
+            }
             Command::SmoothStack => {
                 let doc = self.active_doc_mut()?;
                 let is_stack = doc.stack_size() > 1;

@@ -650,3 +650,49 @@ fn images_to_stack_multiple_stacks_error_includes_concatenate_hint() {
         assert!(app.session.macro_recorder.is_empty());
     }
 }
+
+#[test]
+fn split_channels_menu_creates_views_and_observes_alt() {
+    assert!(menu_contains(
+        MENU_TREE,
+        &["Image", "Color", "Split Channels"]
+    ));
+    assert!(ImageJApp::new()
+        .action_enabled(AppAction::SplitChannels)
+        .is_err());
+    for alt in [false, true] {
+        let doc =
+            ImageDocument::new("color", 1, 1, PixelPlane::ColorRgb(vec![0xff123456])).unwrap();
+        let (mut app, ids) = app_with(vec![doc]);
+        let source = ids[0];
+        app.image_views
+            .insert(source, ij_app::image_view::ImageView::new(1, 1));
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            modifiers: egui::Modifiers {
+                alt,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.perform(AppAction::SplitChannels, ctx));
+        assert!(app.dialogs.last_error.is_none());
+        let open = app.session.image_ids();
+        assert_eq!(open.len(), 3 + usize::from(alt));
+        assert_eq!(app.image_views.contains_key(&source), alt);
+        assert!(open.iter().all(|id| app.image_views.contains_key(id)));
+        assert_eq!(app.session.active_image_id(), open.last().copied());
+        assert_eq!(
+            app.session.get_image(*open.last().unwrap()).unwrap().title,
+            "color (blue)"
+        );
+    }
+    let (mut app, ids) = app_with(vec![gray8("ordinary", 1, 1, 1)]);
+    app.perform(AppAction::SplitChannels, &egui::Context::default());
+    assert_eq!(
+        app.dialogs.last_error.as_deref(),
+        Some("Multichannel image required")
+    );
+    assert_eq!(app.session.image_ids(), ids);
+    assert!(app.session.macro_recorder.is_empty());
+}

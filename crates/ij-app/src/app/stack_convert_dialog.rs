@@ -263,6 +263,35 @@ impl ImageJApp {
         }
     }
 
+    pub(crate) fn run_split_channels(&mut self, ctx: &egui::Context) {
+        if let Some(err) = self.reject_while_closing("Split Channels") {
+            self.dialogs.last_error = Some(err.to_string());
+            return;
+        }
+        let keep_source = ctx.input(|i| i.modifiers.alt);
+        match self.session.dispatch(Command::SplitChannels { keep_source }) {
+            Ok(CommandOutcome::ImagesOpened(ids)) => {
+                self.show_output_images(&ids, ctx);
+                self.status_message = format!("Split into {} channels", ids.len());
+            }
+            Ok(other) => self.status_message = format!("Split Channels failed: {other:?}"),
+            Err(SessionError::Core(error)) => self.dialogs.last_error = Some(error.to_string()),
+            Err(error) => self.dialogs.last_error = Some(error.to_string()),
+        }
+    }
+
+    fn show_output_images(&mut self, ids: &[ImageId], ctx: &egui::Context) {
+        self.prune_closed_image_views();
+        for id in ids {
+            if let Some(doc) = self.session.get_image(*id) {
+                self.image_views.insert(*id, ImageView::new(doc.width, doc.height));
+            }
+        }
+        if let Some(last) = ids.last() {
+            let _ = self.activate_image_window(*last, ctx);
+        }
+    }
+
     fn apply_stack_to_images(&mut self, ctx: &egui::Context) {
         if let Some(err) = self.reject_while_closing("Stack to Images") {
             self.dialogs.last_error = Some(err.to_string());
@@ -270,18 +299,7 @@ impl ImageJApp {
         }
         match self.session.dispatch(Command::StackToImages) {
             Ok(CommandOutcome::ImagesOpened(ids)) => {
-                self.prune_closed_image_views();
-                for id in &ids {
-                    if let Some(doc) = self.session.get_image(*id) {
-                        let (width, height) = (doc.width, doc.height);
-                        self.image_views.insert(*id, ImageView::new(width, height));
-                    }
-                }
-                // Every slice window is shown in order, so the last one ends up
-                // active (StackEditor.java 288-290).
-                if let Some(last) = ids.last() {
-                    let _ = self.activate_image_window(*last, ctx);
-                }
+                self.show_output_images(&ids, ctx);
                 self.status_message = format!("Converted stack to {} images", ids.len());
             }
             Ok(other) => {

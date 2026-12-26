@@ -48,6 +48,7 @@ pub enum AppAction {
     InvertLut,
     /// `Image > Color > Invert LUTs` (`ij.jar:InvertAllLuts`).
     InvertLuts,
+    SplitChannels,
     InvertStack,
     /// `Image > Stacks > Z Project...` (`ij.plugin.ZProjector`).
     ZProject,
@@ -252,7 +253,10 @@ const IMAGE_TYPE: &[MenuNode] = &[
     item("RGB Color", None, AppAction::ConvertToRgb),
 ];
 const IMAGE_LOOKUP_TABLES: &[MenuNode] = &[item("Invert LUT", None, AppAction::InvertLut)];
-const IMAGE_COLOR: &[MenuNode] = &[item("Invert LUTs", None, AppAction::InvertLuts)];
+const IMAGE_COLOR: &[MenuNode] = &[
+    item("Split Channels", None, AppAction::SplitChannels),
+    item("Invert LUTs", None, AppAction::InvertLuts),
+];
 const IMAGE_TRANSFORM: &[MenuNode] = &[
     item("Rotate... ", None, AppAction::Rotate),
     item("Flip Horizontally", None, AppAction::FlipHorizontal),
@@ -811,6 +815,7 @@ impl ImageJApp {
                 Ok(_) => self.status_message = "Invert LUT".into(),
                 Err(error) => self.status_message = error.to_string(),
             },
+            SplitChannels => self.run_split_channels(ctx),
             InvertLuts => match self.session.dispatch(ij_session::Command::InvertLuts) {
                 Ok(_) => self.status_message = "Invert LUTs".into(),
                 Err(error) => self.status_message = error.to_string(),

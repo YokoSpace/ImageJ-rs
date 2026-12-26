@@ -1000,22 +1000,7 @@ pub fn stack_to_images(source: &ImageDocument) -> Result<Vec<ImageDocument>, Sta
             let range = channel.display_range;
             doc.display_lut = Some(channel.lut.clone());
             // StackEditor sets the LUT, then calls setMinAndMax even for 0/0.
-            doc.display_range = match plane {
-                PixelPlane::Gray16(pixels) if range.min == 0.0 && range.max == 0.0 => {
-                    crate::gray16_display_range(pixels)
-                }
-                PixelPlane::Gray32(pixels) if range.min == 0.0 && range.max == 0.0 => {
-                    crate::float_processor_range(pixels)
-                }
-                PixelPlane::Gray32(_) => DisplayRange {
-                    min: f64::from(range.min as f32),
-                    max: f64::from(range.max as f32),
-                },
-                _ => DisplayRange {
-                    min: f64::from(crate::java_round_to_i32(range.min)),
-                    max: f64::from(crate::java_round_to_i32(range.max)),
-                },
-            };
+            doc.display_range = crate::channels::processor_range(plane, range);
             if matches!(plane, PixelPlane::Gray8(_) | PixelPlane::Color256 { .. })
                 && range != doc.display_range
             {

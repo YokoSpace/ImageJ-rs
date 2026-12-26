@@ -28211,3 +28211,274 @@ fn parity_inverted_lut_auto_threshold_uses_the_opposite_histogram_tail() {
         }
     }
 }
+
+fn assert_split_against_java(mut doc: ImageDocument, setup: &str, alt: bool) {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let key = if alt { r#"setKeyDown("alt");"# } else { "" };
+    let oracle = bridge.eval_macro(&format!(
+        r#"{setup}
+        setVoxelSize(1.5,2.5,3.25,"mm"); source=getTitle();
+        {key} run("Split Channels"); setKeyDown("none");
+        print("WINDOWS="+nImages+","+getTitle());
+        titles=getList("image.titles");
+        n=0;
+        for (i=0; i<titles.length; i++) {{
+            if (titles[i]==source) continue;
+            selectWindow(titles[i]);
+            getDimensions(w,h,c,z,t); getMinAndMax(mn,mx); getVoxelSize(pw,ph,pd,u);
+            print("D"+n+"="+getTitle()+","+w+","+h+","+c+","+z+","+t+","+getSliceNumber()+","+bitDepth()+","+mn+","+mx);
+            print("C"+n+"="+pw+","+ph+","+pd+","+u);
+            getLut(r,g,b); lut="";
+            for (j=0;j<256;j++) lut=lut+r[j]+","+g[j]+","+b[j]+";";
+            print("L"+n+"="+lut);
+            if (bitDepth()==8) print("RGB"+n+"="+call("tools.oracle.UiProbe.imageRenderedRgb",""));
+            for (k=1;k<=nSlices;k++) {{
+                setSlice(k);
+                print("P"+n+"_"+k+"="+getPixel(0,0)+","+getPixel(1,0)+","+getMetadata("Label")+"!");
+            }}
+            n++;
+        }}"#
+    )).unwrap();
+    doc.calibration.pixel_width = 1.5;
+    doc.calibration.pixel_height = 2.5;
+    doc.calibration.pixel_depth = 3.25;
+    doc.calibration.unit = "mm".into();
+    let mut session = Session::new();
+    let source = session.insert_doc(doc.clone());
+    session.set_dirty(source, true);
+    let result = session.dispatch(Command::SplitChannels { keep_source: alt });
+    let Ok(CommandOutcome::ImagesOpened(ids)) = result else {
+        panic!(
+            "Split Channels should match {}, got {result:?}",
+            oracle_line(&oracle.stdout, "WINDOWS=")
+        );
+    };
+    assert_eq!(session.active_image_id(), ids.last().copied());
+    let title = &session.get_image(*ids.last().unwrap()).unwrap().title;
+    assert_eq!(
+        stack_convert_field(&oracle.stdout, "WINDOWS"),
+        format!("{},{title}", session.image_ids().len())
+    );
+    assert_eq!(session.macro_recorder, [r#"run("Split Channels");"#]);
+    let retained = alt && doc.plane().bit_depth() == 24;
+    assert_eq!(session.get_image(source), retained.then_some(&doc));
+    assert_eq!(session.is_dirty(source), retained);
+    for (i, id) in ids.iter().enumerate() {
+        let out = session.get_image(*id).unwrap();
+        let field = |key: &str| stack_convert_field(&oracle.stdout, &format!("{key}{i}"));
+        assert!(!session.is_dirty(*id));
+        assert!(out.composite_display.is_none() && out.roi.is_none());
+        assert_eq!(
+            field("D"),
+            format!(
+                "{},{},{},{},{},{},{},{},{},{}",
+                out.title,
+                out.width,
+                out.height,
+                out.n_channels,
+                out.n_slices,
+                out.n_frames,
+                out.current_slice,
+                out.plane().bit_depth(),
+                out.display_range.min,
+                out.display_range.max
+            )
+        );
+        let cal = &out.calibration;
+        assert_eq!(
+            field("C"),
+            format!(
+                "{},{},{},{}",
+                cal.pixel_width, cal.pixel_height, cal.pixel_depth, cal.unit
+            )
+        );
+        let gray: Vec<u8> = (0..=255).collect();
+        let default = Lut256 {
+            r: gray.clone(),
+            g: gray.clone(),
+            b: gray,
+        };
+        let lut = out.current_display_lut().unwrap_or(&default);
+        let entries: String = (0..256)
+            .map(|j| format!("{},{},{};", lut.r[j], lut.g[j], lut.b[j]))
+            .collect();
+        assert_eq!(field("L"), entries);
+        if out.stack_size() == 1 {
+            assert_eq!(out.slice_label_property, None);
+        }
+        if let PixelPlane::Gray8(pixels) = out.plane() {
+            let range = out.rendering_display_range();
+            let table = ij_core::byte_display_rgb_table(lut, range.min, range.max);
+            let rgb = pixels
+                .iter()
+                .map(|v| {
+                    let [_, r, g, b] = table[*v as usize].to_be_bytes();
+                    format!("{r},{g},{b}")
+                })
+                .collect::<Vec<_>>()
+                .join(";");
+            assert_eq!(field("RGB"), rgb);
+        }
+        for (j, plane) in out.slices.iter().enumerate() {
+            let label = out.slice_labels[j].as_deref().unwrap_or("");
+            assert_eq!(
+                stack_convert_field(&oracle.stdout, &format!("P{i}_{}", j + 1)),
+                format!("{},{},{label}!", plane.sample_f64(0), plane.sample_f64(1))
+            );
+        }
+    }
+}
+
+#[test]
+fn parity_split_channels_rgb_stack_matches_java() {
+    for (size, alt) in [(1, false), (3, false), (3, true)] {
+        let setup = format!(
+            r#"newImage("cells.tif","RGB black",2,1,{size});
+            for(k=1;k<={size};k++){{
+                setSlice(k); setPixel(0,0,65536*(k*50)+256*(k*20)+k*10);
+                setPixel(1,0,0x0755F1);setMetadata("Label","rgb-"+k);
+            }}
+            setSlice({});"#,
+            size.min(2)
+        );
+        let planes = (1..=size)
+            .map(|k| PixelPlane::ColorRgb(vec![0xff000000 | (k * 0x32140a), 0xff0755f1]))
+            .collect();
+        let mut doc = ImageDocument::new_stack("cells.tif", 2, 1, planes).unwrap();
+        doc.slice_labels = (1..=size).map(|k| Some(format!("rgb-{k}"))).collect();
+        doc.set_slice(size.min(2) as i32).unwrap();
+        assert_split_against_java(doc, &setup, alt);
+    }
+}
+
+#[test]
+fn parity_split_channels_hyperstack_matches_java() {
+    for (depth, name, mode, alt) in [
+        (8, "composite", CompositeDisplayMode::Composite, true),
+        (8, "grayscale", CompositeDisplayMode::Grayscale, false),
+        (16, "color", CompositeDisplayMode::Color, false),
+        (32, "composite", CompositeDisplayMode::Composite, false),
+    ] {
+        let setup = format!(
+            r#"newImage("stack.tif","{depth}-bit {name}-mode",2,1,2,2,2);
+            for(t=1;t<=2;t++)for(z=1;z<=2;z++)for(c=1;c<=2;c++){{
+                Stack.setPosition(c,z,t); v=c*70+z*10+t;
+                setPixel(0,0,v); setPixel(1,0,v+20); setMetadata("Label","c"+c+"z"+z+"t"+t);
+            }}
+            Stack.setPosition(1,1,1);setMinAndMax(20,127);
+            Stack.setPosition(2,2,2);setMinAndMax(110,226);"#
+        );
+        let mut planes = Vec::new();
+        let mut labels = Vec::new();
+        for t in 1..=2 {
+            for z in 1..=2 {
+                for c in 1..=2 {
+                    let v = c * 70 + z * 10 + t;
+                    let pixels = [v, v + 20];
+                    planes.push(match depth {
+                        8 => PixelPlane::Gray8(pixels.to_vec()),
+                        16 => PixelPlane::Gray16(pixels.map(u16::from).to_vec()),
+                        _ => PixelPlane::Gray32(pixels.map(f32::from).to_vec()),
+                    });
+                    labels.push(Some(format!("c{c}z{z}t{t}")));
+                }
+            }
+        }
+        let mut doc = ImageDocument::new_hyperstack("stack.tif", 2, 1, planes, 2, 2, 2).unwrap();
+        doc.slice_labels = labels;
+        doc.composite_display = Some(CompositeDisplay::new(2, doc.display_range, mode));
+        doc.set_display_range(DisplayRange {
+            min: 20.0,
+            max: 127.0,
+        });
+        doc.set_position(2, 2, 2);
+        doc.set_display_range(DisplayRange {
+            min: 110.0,
+            max: 226.0,
+        });
+        assert_split_against_java(doc, &setup, alt);
+    }
+}
+
+#[test]
+fn split_channels_rejects_plain_imageplus_without_changes() {
+    for channels in [1, 2] {
+        let doc = ImageDocument::new_hyperstack(
+            "plain",
+            1,
+            1,
+            vec![PixelPlane::Gray8(vec![7]); channels as usize],
+            channels,
+            1,
+            1,
+        )
+        .unwrap();
+        let mut session = Session::new();
+        let id = session.insert_doc(doc.clone());
+        assert!(matches!(
+            session.dispatch(Command::SplitChannels { keep_source: false }),
+            Err(ij_session::SessionError::Core(CoreError::InvalidOperation(
+                "Multichannel image required"
+            )))
+        ));
+        assert_eq!(session.get_image(id), Some(&doc));
+        assert_eq!(session.active_image_id(), Some(id));
+        assert!(session.macro_recorder.is_empty());
+    }
+}
+
+#[test]
+fn parity_split_channels_keeps_single_plane_labels_and_inverted_luts() {
+    let setup = r#"newImage("two","8-bit composite-mode",2,1,2,1,1);
+        for(c=1;c<=2;c++){
+            Stack.setPosition(c,1,1);setPixel(0,0,30*c);setPixel(1,0,40*c);
+            setMetadata("Label","ch"+c);setMinAndMax(10.65,90.6);
+        }
+        run("Invert LUTs");"#;
+    let planes = vec![
+        PixelPlane::Gray8(vec![30, 40]),
+        PixelPlane::Gray8(vec![60, 80]),
+    ];
+    let mut doc = ImageDocument::new_hyperstack("two", 2, 1, planes, 2, 1, 1).unwrap();
+    doc.slice_labels = vec![Some("ch1".into()), Some("ch2".into())];
+    doc.composite_display = Some(CompositeDisplay::new(
+        2,
+        doc.display_range,
+        CompositeDisplayMode::Composite,
+    ));
+    for c in 1..=2 {
+        doc.set_position(c, 1, 1);
+        doc.set_display_range(DisplayRange {
+            min: 10.65,
+            max: 90.6,
+        });
+    }
+    doc.invert_luts().unwrap();
+    assert_split_against_java(doc, setup, false);
+}
+
+#[test]
+fn parity_split_channels_grays_discards_only_single_plane_stack_label() {
+    let setup = r#"newImage("gray","8-bit grayscale-mode",2,1,2,1,1);
+        for(c=1;c<=2;c++){
+            Stack.setPosition(c,1,1);setPixel(0,0,30*c);setPixel(1,0,40*c);
+            setMetadata("Label","ch"+c);setMinAndMax(20,150);
+        }"#;
+    let planes = vec![
+        PixelPlane::Gray8(vec![30, 40]),
+        PixelPlane::Gray8(vec![60, 80]),
+    ];
+    let mut doc = ImageDocument::new_hyperstack("gray", 2, 1, planes, 2, 1, 1).unwrap();
+    doc.slice_labels = vec![Some("ch1".into()), Some("ch2".into())];
+    let range = DisplayRange {
+        min: 20.0,
+        max: 150.0,
+    };
+    doc.composite_display = Some(CompositeDisplay::new(
+        2,
+        range,
+        CompositeDisplayMode::Grayscale,
+    ));
+    doc.set_position(2, 1, 1);
+    assert_split_against_java(doc, setup, false);
+}

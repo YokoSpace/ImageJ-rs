@@ -1,5 +1,6 @@
 pub mod binary;
 pub mod binary_morphology;
+mod channels;
 pub mod contrast;
 pub mod edit;
 pub mod filters;
