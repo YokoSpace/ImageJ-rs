@@ -20,7 +20,7 @@ import java.util.Arrays;
 /**
  * The deliberately narrow image-processing subset of the plugin host.
  *
- * Supported: 8-bit grayscale, 16-bit grayscale, 32-bit float and RGB images,
+ * Supported: 8-bit grayscale or indexed color, 16-bit grayscale, 32-bit float and RGB images,
  * including composite hyperstacks, with an optional in-bounds
  * rectangular ROI, spatial calibration, and display range metadata
  * that survives the TIFF round trip unchanged. PlugInFilterRunner itself
@@ -185,11 +185,12 @@ final class FilterRunnerSupport {
         }
         int type = imp.getType();
         if (type != ImagePlus.GRAY8
+                && type != ImagePlus.COLOR_256
                 && type != ImagePlus.GRAY16
                 && type != ImagePlus.GRAY32
                 && type != ImagePlus.COLOR_RGB) {
             throw new UnsupportedFilterException(
-                    "the narrow PlugInFilter host supports 8-bit/16-bit/32-bit grayscale and "
+                    "the narrow PlugInFilter host supports indexed color, 8-bit/16-bit/32-bit grayscale and "
                     + "RGB images; got " + typeName(type));
         }
         requireSupportedMetadata(imp, "input");
@@ -350,7 +351,8 @@ final class FilterRunnerSupport {
                     + "; this spike cannot preserve it");
         }
         requireSupportedMetadata(imp, "output");
-        if (expectedType == ImagePlus.GRAY8 && !Arrays.equals(inputLut, lutBytes(imp))) {
+        if ((expectedType == ImagePlus.GRAY8 || expectedType == ImagePlus.COLOR_256)
+                && !Arrays.equals(inputLut, lutBytes(imp))) {
             throw new UnsupportedFilterException(
                     "filter changed the image LUT; this spike cannot preserve it");
         }

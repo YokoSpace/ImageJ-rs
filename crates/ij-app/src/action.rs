@@ -111,6 +111,7 @@ pub enum AppAction {
     /// `Analyze > Summarize` (`Analyzer.summarize`, Analyzer.java 888-927).
     Summarize,
     SetScale,
+    Calibrate,
     ClearResults,
     InstalledPlugins,
     RunPluginFilter,
@@ -359,7 +360,7 @@ const ANALYZE_MENU: &[MenuNode] = &[
     item("Set Scale...", None, AppAction::SetScale),
     item("Plot Profile", Some("K"), AppAction::PlotProfile),
     submenu("Tools", ANALYZE_TOOLS),
-    unsupported("Calibrate...", None),
+    item("Calibrate...", None, AppAction::Calibrate),
 ];
 
 const PLUGINS_MENU: &[MenuNode] = &[
@@ -616,7 +617,7 @@ impl ImageJApp {
                             let (bx, by, bw, bh) = roi.bounds();
                             let clipped = (i64::from(bx), i64::from(by), i64::from(bw), i64::from(bh))
                                 != (i64::from(x), i64::from(y), i64::from(w), i64::from(h));
-                            if !matches!(roi, ij_core::Roi::Rect(_)) && clipped {
+                            if !matches!(roi, ij_core::Roi::Rect(_) | ij_core::Roi::Shape(_)) && clipped {
                                 Err("Crop of clipped non-rectangular ROI requires ShapeRoi".into())
                             } else {
                                 Ok(())
@@ -1029,6 +1030,7 @@ impl ImageJApp {
             SetMeasurements => {
                 self.open_set_measurements_dialog();
             }
+            Calibrate => self.open_calibrate(),
             SetScale => {
                 self.open_set_scale_dialog();
             }
@@ -1037,8 +1039,13 @@ impl ImageJApp {
                 if let (Some(title), Ok(CommandOutcome::ProfileComputed(profile))) =
                     (title, self.session.dispatch(Command::PlotProfile))
                 {
-                    self.plot_profile_window =
-                        Some(crate::app::PlotProfileWindowState::new(&title, &profile));
+                    let mut plot = crate::app::PlotProfileWindowState::new(&title, &profile);
+                    if let Ok(doc) = self.session.active_doc() {
+                        if let Some(density) = &doc.density {
+                            plot.y_label.clone_from(&density.unit);
+                        }
+                    }
+                    self.plot_profile_window = Some(plot);
                 }
             }
             ClearResults => {

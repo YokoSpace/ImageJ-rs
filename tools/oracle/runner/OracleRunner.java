@@ -1,6 +1,12 @@
 package tools.oracle;
 
 import ij.IJ;
+import ij.ImagePlus;
+import ij.WindowManager;
+import ij.measure.ResultsTable;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.IdentityHashMap;
 import ij.ImageJ;
 import ij.macro.Interpreter;
 
@@ -19,7 +25,66 @@ import ij.macro.Interpreter;
 public class OracleRunner {
     public static final String ABORT_MARKER = "[oracle-macro-aborted]";
 
+    private static void runBatch(String[] args) throws Exception {
+        Path dir = Path.of(args[1]);
+        IdentityHashMap<ImagePlus, String> origins = new IdentityHashMap<>();
+        ImagePlus active = null;
+        Interpreter.batchMode = true;
+        for (int i = 3; i < args.length; i++) {
+            String prefix = "in-" + args[i];
+            ImagePlus image = IJ.openImage(dir.resolve(prefix + ".tif").toString());
+            if (image == null) throw new IllegalArgumentException("Cannot open input");
+            image.setTitle(Files.readString(dir.resolve(prefix + ".title")));
+            origins.put(image, args[i]);
+            Interpreter.addBatchModeImage(image);
+            if (args[i].equals(args[2])) active = image;
+        }
+        if (active != null) {
+            Interpreter.activateImage(active);
+            WindowManager.setTempCurrentImage(active);
+        }
+        Interpreter interpreter = new Interpreter();
+        String value = interpreter.run(Files.readString(dir.resolve("source.ijm")),
+                Files.readString(dir.resolve("argument")));
+        if (interpreter.wasError()) throw new RuntimeException(interpreter.getErrorMessage());
+        Files.writeString(dir.resolve("return"), value == null ? "" : value);
+        ResultsTable table = ResultsTable.getResultsTable();
+        try (java.io.BufferedWriter rows = Files.newBufferedWriter(dir.resolve("results.tsv"))) {
+            if (table.size() > 0) {
+                rows.write(table.getColumnHeadings() + "\n");
+                for (int i = 0; i < table.size(); i++) rows.write(table.getRowAsString(i) + "\n");
+            }
+        }
+        active = WindowManager.getCurrentImage();
+        int[] ids = Interpreter.getBatchModeImageIDs();
+        StringBuilder manifest = new StringBuilder();
+        for (int i = 0; i < ids.length; i++) {
+            ImagePlus image = Interpreter.getBatchModeImage(ids[i]);
+            manifest.append(origins.getOrDefault(image, "-")).append(image == active ? " 1\n" : " 0\n");
+            Files.writeString(dir.resolve("out-" + i + ".title"), image.getTitle());
+            // Duplicator.java:102 marks titles for WindowManager, outside pixel metadata.
+            String unique = image.getProp("UniqueName");
+            if (unique != null) {
+                Files.writeString(dir.resolve("out-" + i + ".unique"), unique);
+                image.setProp("UniqueName", (String)null);
+            }
+            if (!IJ.saveAsTiff(image, dir.resolve("out-" + i + ".tif").toString()))
+                throw new IllegalStateException("Cannot save window");
+        }
+        Files.writeString(dir.resolve("windows"), manifest);
+    }
+
     public static void main(String[] args) {
+        if (args.length >= 3 && "--trusted-batch".equals(args[0])) {
+            try {
+                runBatch(args);
+                System.exit(0);
+            } catch (Throwable t) {
+                System.err.println(ABORT_MARKER + " " + t);
+                System.exit(1);
+            }
+            return;
+        }
         if (args.length == 3 && "--trusted-image".equals(args[0])) {
             try {
                 java.nio.file.Path dir = java.nio.file.Paths.get(args[1]);

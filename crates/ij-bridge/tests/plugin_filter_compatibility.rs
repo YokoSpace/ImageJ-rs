@@ -1213,3 +1213,39 @@ fn hyperstack_exchange_matches_java_runner() {
         "calibration",
     );
 }
+
+#[test]
+fn indexed_filter_matches_java_indices_palette_and_admission() {
+    let mut lut = ij_core::Lut256::default();
+    for i in 0..256 {
+        lut.r[i] = (i * 113) as u8;
+        lut.g[i] = (i * 47) as u8;
+        lut.b[i] = (255 - i) as u8;
+    }
+    let doc = ImageDocument::new(
+        "indexed",
+        16,
+        16,
+        PixelPlane::Color256 {
+            pixels: (0..=255).collect(),
+            lut: Box::new(lut),
+        },
+    )
+    .unwrap();
+    let mut request = filter_request("fixtures.IndexedFilter", doc.clone());
+    let oracle = run_reference_filter(&request);
+    let mut expected = doc.slices.clone();
+    if let PixelPlane::Color256 { pixels, .. } = &mut expected[0] {
+        for pixel in pixels {
+            *pixel ^= 0xa5;
+        }
+    }
+    assert_eq!(oracle.slices, expected);
+    let run = bridge().run_filter(&request).unwrap();
+    assert_eq!(run.image.slices, oracle.slices);
+    request.arg = "change-palette".into();
+    assert_filter_rejected(bridge().run_filter(&request), "LUT");
+    let gray = filter_request("fixtures.RectInvertFilter", doc);
+    assert_eq!(run_reference_filter(&gray).slices, gray.image.slices);
+    assert_filter_rejected(bridge().run_filter(&gray), "8-bit grayscale");
+}

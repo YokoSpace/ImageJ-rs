@@ -41,7 +41,7 @@ pub use threshold_palette::{
 };
 pub use wand::{Wand, WandMode};
 pub use zproject::{ZProjectionMethod, ZProjectionOptions};
-pub use edit::{CREATE_SELECTION_NOT_MASK_OR_THRESHOLDED, CREATE_SELECTION_REQUIRES_SHAPE_ROI};
+pub use edit::CREATE_SELECTION_NOT_MASK_OR_THRESHOLDED;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -1038,8 +1038,50 @@ fn polygon_perimeter(poly: &PolygonRoi, pixel_width: f64, pixel_height: f64) -> 
         .sum()
 }
 
+/// Closed paths in image coordinates. The final edge is implicit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShapeRoi {
+    pub contours: Vec<PolygonRoi>,
+}
+
+impl ShapeRoi {
+    pub fn bounds(&self) -> (i32, i32, i32, i32) {
+        self.contours
+            .iter()
+            .map(PolygonRoi::bounds)
+            .reduce(|(x, y, w, h), (a, b, c, d)| {
+                let left = x.min(a);
+                let top = y.min(b);
+                (
+                    left,
+                    top,
+                    (x + w).max(a + c) - left,
+                    (y + h).max(b + d) - top,
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    fn mask(&self) -> Vec<bool> {
+        let (x, y, w, h) = self.bounds();
+        let mut pixels = vec![false; w as usize * h as usize];
+        // ThresholdToSelection.java:402 uses WIND_EVEN_ODD for all subpaths.
+        for p in &self.contours {
+            let (a, b, c, d) = p.bounds();
+            let local = polygon_mask(&p.xpoints, &p.ypoints, c, d);
+            for j in 0..d {
+                for i in 0..c {
+                    pixels[((b - y + j) * w + a - x + i) as usize] ^= local[(j * c + i) as usize];
+                }
+            }
+        }
+        pixels
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Roi {
+    Shape(ShapeRoi),
     Rect(RectRoi),
     Oval(RectRoi),
     Polygon(PolygonRoi),
@@ -1050,8 +1092,52 @@ pub enum Roi {
 }
 
 impl Roi {
+    // Resizer.java:51-60 intersects the actual paths before choosing the crop bounds.
+    fn intersect_image(&self, width: u32, height: u32) -> Result<Self, CoreError> {
+        let bounds = self.bounds();
+        if !matches!(self, Self::Shape(_))
+            || (bounds.0 >= 0
+                && bounds.1 >= 0
+                && bounds.0 + bounds.2 <= width as i32
+                && bounds.1 + bounds.3 <= height as i32)
+        {
+            return Ok(self.clone());
+        }
+        let outside = CoreError::InvalidOperation("Selection is outside image");
+        let mask = self
+            .raster_mask(width, height)
+            .map_err(|_| outside)?
+            .unwrap();
+        let pixels = mask
+            .pixels
+            .into_iter()
+            .map(|b| if b { 255 } else { 0 })
+            .collect();
+        let mut doc =
+            ImageDocument::new("crop", mask.width, mask.height, PixelPlane::Gray8(pixels))?;
+        doc.create_selection(true)?;
+        let contours = match doc.roi {
+            Some(Roi::Polygon(p)) => vec![p],
+            Some(Roi::Shape(s)) => s.contours,
+            Some(Roi::Rect(r)) => {
+                let (x, y, w, h) = (r.x, r.y, r.width, r.height);
+                vec![PolygonRoi::new(&[
+                    (x, y),
+                    (x + w, y),
+                    (x + w, y + h),
+                    (x, y + h),
+                ])?]
+            }
+            _ => return Err(CoreError::InvalidOperation("Selection is outside image")),
+        };
+        let mut result = Self::Shape(ShapeRoi { contours });
+        let (x, y, _, _) = result.bounds();
+        result.set_location(x + mask.x as i32, y + mask.y as i32);
+        Ok(result)
+    }
+
     pub fn is_area(&self) -> bool {
-        matches!(self, Self::Rect(_) | Self::Oval(_) | Self::Polygon(_))
+        matches!(self, Self::Rect(_) | Self::Oval(_) | Self::Polygon(_) | Self::Shape(_))
     }
 
     /// `Roi.isLine` covers straight, segmented, freehand and angle selections.
@@ -1063,6 +1149,7 @@ impl Roi {
         match self {
             Self::Rect(r) | Self::Oval(r) => (r.x, r.y, r.width, r.height),
             Self::Polygon(p) => p.bounds(),
+            Self::Shape(s) => s.bounds(),
             Self::Line(l) => l.bounds(),
             Self::Point(p) => {
                 let (x, y, w, h) = point_bounds(&p.points);
@@ -1106,6 +1193,7 @@ impl Roi {
         let local = match self {
             Self::Rect(_) | Self::Line(_) | Self::Polyline(_) | Self::Point(_) | Self::Angle(_) => return Ok(None),
             Self::Oval(_) => oval_mask(bw, bh),
+            Self::Shape(s) => s.mask(),
             Self::Polygon(p) => polygon_mask(&p.xpoints, &p.ypoints, bw, bh),
         };
         let (ox, oy, mw, mh) = self.clipped_bounds(img_width, img_height)?;
@@ -1157,6 +1245,12 @@ impl Roi {
                 r.x = new_x;
                 r.y = new_y;
             }
+            Self::Shape(s) => {
+                for p in &mut s.contours {
+                    for x in &mut p.xpoints { *x += new_x-old_x; }
+                    for y in &mut p.ypoints { *y += new_y-old_y; }
+                }
+            }
             Self::Polygon(p) => {
                 let (bx, by, _, _) = p.bounds();
                 let dx = new_x - bx;
@@ -1197,6 +1291,7 @@ impl Roi {
         let mask = match self {
             Self::Rect(_) | Self::Line(_) | Self::Polyline(_) | Self::Point(_) | Self::Angle(_) => return false,
             Self::Oval(_) => oval_mask(bw, bh),
+            Self::Shape(s) => s.mask(),
             Self::Polygon(p) => polygon_mask(&p.xpoints, &p.ypoints, bw, bh),
         };
         let area = mask.into_iter().filter(|&b| b).count();
@@ -2538,6 +2633,7 @@ impl ImageDocument {
         if !roi.is_area() {
             return Err(CoreError::InvalidOperation("Area selection required"));
         }
+        let roi=roi.intersect_image(self.width,self.height)?;
         let (x, y, width, height) = roi
             .clipped_bounds(self.width, self.height)
             .map_err(|_| CoreError::InvalidOperation("Selection is outside image"))?;
@@ -2547,7 +2643,7 @@ impl ImageDocument {
         let (bx, by, bw, bh) = roi.bounds();
         let clipped_shape = (i64::from(bx), i64::from(by), i64::from(bw), i64::from(bh))
             != (i64::from(x), i64::from(y), i64::from(width), i64::from(height));
-        if !matches!(roi, Roi::Rect(_)) && clipped_shape {
+        if !matches!(roi, Roi::Rect(_) | Roi::Shape(_)) && clipped_shape {
             // Resizer.java 51-60 turns this intersection into a ShapeRoi.
             return Err(CoreError::InvalidOperation(
                 "Crop of clipped non-rectangular ROI requires ShapeRoi",
@@ -2586,6 +2682,7 @@ impl ImageDocument {
             })),
             // roi.setLocation(0, 0) moves the polygon points relative to the
             // crop origin (Resizer.java 181-183).
+            Roi::Shape(_) => { let mut moved=roi; moved.set_location(0,0); Some(moved) },
             Roi::Polygon(p) => Some(Roi::Polygon(PolygonRoi {
                 xpoints: p.xpoints.iter().map(|px| px - x as i32).collect(),
                 ypoints: p.ypoints.iter().map(|py| py - y as i32).collect(),
@@ -2626,6 +2723,7 @@ impl ImageDocument {
         let mut relocated_roi: Option<Roi> = None;
         if let Some(roi) = &self.roi {
             if roi.is_area() {
+                let roi=&roi.intersect_image(self.width,self.height)?;
                 let (x, y, width, height) = roi
                     .clipped_bounds(self.width, self.height)
                     .map_err(|_| CoreError::InvalidOperation("Selection is outside image"))?;
@@ -2640,7 +2738,7 @@ impl ImageDocument {
                         i64::from(width),
                         i64::from(height),
                     );
-                if !matches!(roi, Roi::Rect(_)) && clipped {
+                if !matches!(roi, Roi::Rect(_) | Roi::Shape(_)) && clipped {
                     return Err(CoreError::InvalidOperation(
                         "Duplicate of clipped non-rectangular ROI requires ShapeRoi",
                     ));
@@ -2656,6 +2754,7 @@ impl ImageDocument {
                         width: r.width,
                         height: r.height,
                     })),
+                    Roi::Shape(_) => { let mut moved=roi.clone(); moved.set_location(0,0); Some(moved) },
                     Roi::Polygon(p) => Some(Roi::Polygon(PolygonRoi {
                         xpoints: p.xpoints.iter().map(|px| px - x as i32).collect(),
                         ypoints: p.ypoints.iter().map(|py| py - y as i32).collect(),
@@ -4959,6 +5058,7 @@ impl ImageDocument {
         let convex_area = match &self.roi {
             None => summary.pixel_count as f64,
             Some(Roi::Rect(rect)) => f64::from(rect.width) * f64::from(rect.height),
+            Some(Roi::Shape(s)) => convex_hull_area(&s.contours.iter().flat_map(|p| p.xpoints.iter().copied().zip(p.ypoints.iter().copied())).collect::<Vec<_>>()),
             Some(Roi::Polygon(poly)) => {
                 convex_hull_area(&poly.xpoints.iter().copied().zip(poly.ypoints.iter().copied()).collect::<Vec<_>>())
             }
@@ -5013,6 +5113,7 @@ impl ImageDocument {
                 std::f64::consts::PI
                     * (3.0 * (a + b) - ((3.0 * a + b) * (a + 3.0 * b)).sqrt())
             }
+            Some(Roi::Shape(s)) => s.contours.iter().map(|p| polygon_perimeter(p,pw,ph)).sum(),
             Some(Roi::Polygon(poly)) => polygon_perimeter(poly, pw, ph),
             Some(Roi::Point(_)) => 0.0,
             Some(Roi::Angle(a)) => a

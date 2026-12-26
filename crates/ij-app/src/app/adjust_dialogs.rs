@@ -375,6 +375,7 @@ impl ImageJApp {
             self.render_set_measurements_dialog(ctx);
         }
 
+        self.render_calibrate(ctx);
         if self.set_scale.open {
             self.render_set_scale_dialog(ctx);
         }

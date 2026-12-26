@@ -76,12 +76,11 @@ fn analyze_menu_wires_set_scale() {
         .expect("Set Scale item");
     assert!(matches!(item.kind, MenuKind::Item(AppAction::SetScale)));
     assert_eq!(item.shortcut, None);
-    // Calibrate... remains the unsupported density-calibration dialog.
     let calibrate = analyze_menu()
         .iter()
         .find(|node| node.label == "Calibrate...")
         .expect("Calibrate item");
-    assert!(matches!(calibrate.kind, MenuKind::Unsupported));
+    assert!(matches!(calibrate.kind, MenuKind::Item(AppAction::Calibrate)));
 }
 
 #[test]
@@ -327,4 +326,32 @@ fn set_scale_session_command_reports_updated() {
         app.session.dispatch(Command::RemoveScale),
         Ok(CommandOutcome::Updated)
     ));
+}
+
+#[test]
+fn calibrate_density_dialog() {
+    let item = analyze_menu().iter().find(|n| n.label == "Calibrate...").unwrap();
+    let MenuKind::Item(action) = item.kind else { panic!("Calibrate must be enabled") };
+    let mut app = app_with_ramp();
+    use ij_app::app::calibrate::Function;
+    let ctx = Context::default();
+    app.perform(action, &ctx);
+    let d = app.calibrate.as_mut().unwrap();
+    d.function = Function::StraightLine;
+    d.measured = "0 1 2".into();
+    d.known = "1 3 5".into();
+    d.unit = "OD".into();
+    let _ = ctx.run(RawInput::default(), |ctx| app.render_calibrate(ctx));
+    app.apply_calibrate().unwrap();
+    // CurveFitter.java 916-923, y=1+2x.
+    assert_eq!(app.session.active_doc().unwrap().density_value(3.), 7.);
+    app.perform(action, &ctx);
+    app.calibrate.as_mut().unwrap().function = Function::Invert;
+    app.apply_calibrate().unwrap();
+    // Calibrator.java 176-184, y=255-x.
+    assert_eq!(app.session.active_doc().unwrap().density_value(3.), 252.);
+    app.perform(action, &ctx);
+    app.calibrate.as_mut().unwrap().function = Function::None;
+    app.apply_calibrate().unwrap();
+    assert_eq!(app.session.active_doc().unwrap().density_value(3.), 3.);
 }

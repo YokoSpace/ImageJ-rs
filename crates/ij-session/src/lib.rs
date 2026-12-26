@@ -736,6 +736,8 @@ pub enum CommandOutcome {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistogramSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<ij_core::DensityCalibration>,
     pub counts: Vec<u64>,
     pub hmin: f64,
     pub hmax: f64,
@@ -3245,14 +3247,25 @@ impl Session {
                                 }
                             }
                             PixelPlane::Gray16(_) => {
-                                display.hmin = stats.min;
-                                display.hmax = stats.max;
+                                // ShortStatistics.java 41-55 preserves the raw bounds before
+                                // converting the reported min/max to calibrated values.
+                                let (lo, hi) = if doc.density.is_some() && stats.pixel_count > 0 {
+                                    let start = levels.lower.max(0.0) as usize;
+                                    let end = (levels.upper as usize).min(stats.histogram.len() - 1);
+                                    let mut occupied = (start..=end).filter(|&i| stats.histogram[i] > 0);
+                                    let first = occupied.next().unwrap_or(start);
+                                    (first as f64, occupied.next_back().unwrap_or(first) as f64)
+                                } else {
+                                    (stats.min, stats.max)
+                                };
+                                display.hmin = lo;
+                                display.hmax = hi;
                                 display.counts = [0; 256];
-                                let width = (stats.max - stats.min + 1.0) / 256.0;
+                                let width = (hi - lo + 1.0) / 256.0;
                                 if width > 0.0 {
                                     for (value, &count) in stats.histogram.iter().enumerate() {
-                                        if count > 0 && (value as f64) >= stats.min && (value as f64) <= stats.max {
-                                            let bin = (((value as f64 - stats.min) / width) as usize).min(255);
+                                        if count > 0 && (value as f64) >= lo && (value as f64) <= hi {
+                                            let bin = (((value as f64 - lo) / width) as usize).min(255);
                                             display.counts[bin] += count;
                                         }
                                     }
@@ -3268,6 +3281,7 @@ impl Session {
                     }
                 }
                 let summary = HistogramSummary {
+                    density: doc.density.clone(),
                     counts: display.counts.to_vec(),
                     hmin: display.hmin,
                     hmax: display.hmax,
@@ -3836,13 +3850,7 @@ fn validate_plugin_filter_output(
     }
     let expected_len = image.width as usize * image.height as usize;
     let plane_matches_ticket = |plane: &PixelPlane, expected_plane: &PixelPlane| {
-        matches!(
-            (plane, expected_plane),
-            (PixelPlane::Gray8(_), PixelPlane::Gray8(_))
-                | (PixelPlane::Gray16(_), PixelPlane::Gray16(_))
-                | (PixelPlane::Gray32(_), PixelPlane::Gray32(_))
-                | (PixelPlane::ColorRgb(_), PixelPlane::ColorRgb(_))
-        ) && plane.len() == expected_len
+        ij_bridge::plugin::same_filter_format(plane, expected_plane) && plane.len() == expected_len
     };
     if !image
         .slices

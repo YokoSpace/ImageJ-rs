@@ -506,6 +506,36 @@ fn encode_roi_metadata(roi: &Roi) -> Result<Vec<u8>, IoError> {
     match roi {
         Roi::Rect(rect) => encode_rect_or_oval(rect, ROI_TYPE_RECT),
         Roi::Oval(rect) => encode_rect_or_oval(rect, ROI_TYPE_OVAL),
+        Roi::Shape(shape) => {
+            let (x, y, width, height) = shape.bounds();
+            let mut out = encode_rect_or_oval(
+                &RectRoi {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                ROI_TYPE_RECT,
+            )?;
+            let header = out.split_off(ROI_HEADER_SIZE);
+            // RoiEncoder.saveShapeRoi writes absolute MOVETO/LINETO/CLOSE records.
+            for path in &shape.contours {
+                for (i, (&x, &y)) in path.xpoints.iter().zip(&path.ypoints).enumerate() {
+                    out.extend_from_slice(&(if i == 0 { 0f32 } else { 1f32 }).to_be_bytes());
+                    for v in [x, y] {
+                        let f = roi_exact_float(v)
+                            .ok_or_else(|| unsupported_roi("inexact path coordinate"))?;
+                        out.extend_from_slice(&f.to_be_bytes());
+                    }
+                }
+                out.extend_from_slice(&4f32.to_be_bytes());
+            }
+            let end = i32::try_from(out.len()).map_err(|_| unsupported_roi("oversized path"))?;
+            put_roi_int(&mut out, 36, (end - ROI_HEADER_SIZE as i32) / 4);
+            put_roi_int(&mut out, 60, end);
+            out.extend(header);
+            Ok(out)
+        }
         Roi::Polygon(polygon) => encode_polygon_roi(polygon),
         Roi::Line(line) => encode_line_roi(line),
         Roi::Point(_) | Roi::Angle(_) => Err(unsupported_roi("with point or angle selections")),
@@ -518,7 +548,6 @@ fn encode_roi_metadata(roi: &Roi) -> Result<Vec<u8>, IoError> {
         )),
     }
 }
-
 fn encode_rect_or_oval(rect: &RectRoi, roi_type: u8) -> Result<Vec<u8>, IoError> {
     if rect.width <= 0 || rect.height <= 0 {
         return Err(unsupported_roi(format!(
@@ -2951,9 +2980,6 @@ fn decode_roi_metadata(bytes: &[u8]) -> Result<Roi, IoError> {
     let bottom = roi_java_short(bytes, 12)?;
     let right = roi_java_short(bytes, 14)?;
 
-    if roi_i32(bytes, 36)? != 0 {
-        return Err(unsupported_roi("with a composite ShapeRoi segment array"));
-    }
     let subtype = roi_u16(bytes, 48)?;
     if subtype != 0 {
         return Err(unsupported_roi(format!(
@@ -2986,6 +3012,47 @@ fn decode_roi_metadata(bytes: &[u8]) -> Result<Roi, IoError> {
             "with a selection position that ImageDocument cannot represent",
         ));
     }
+    let count = roi_i32(bytes, 36)?;
+    if count != 0 {
+        if roi_type != ROI_TYPE_RECT
+            || count < 10
+            || count as usize > (bytes.len() - ROI_HEADER_SIZE) / 4
+        {
+            return Err(unsupported_roi("invalid composite ShapeRoi segment array"));
+        }
+        let end = ROI_HEADER_SIZE + count as usize * 4;
+        validate_roi_header2(bytes, version, end)?;
+        let mut contours = Vec::new();
+        let mut points = Vec::new();
+        let mut pos = ROI_HEADER_SIZE;
+        while pos < end {
+            let op = roi_f32(bytes, pos)?;
+            pos += 4;
+            if op == 4.0 && points.len() >= 3 {
+                contours.push(
+                    PolygonRoi::new(&points).map_err(|_| unsupported_roi("invalid contour"))?,
+                );
+                points.clear();
+            } else if pos + 8 <= end
+                && ((op == 0.0 && points.is_empty()) || (op == 1.0 && !points.is_empty()))
+            {
+                let x = roi_float_coordinate(roi_f32(bytes, pos)?, "x")?;
+                let y = roi_float_coordinate(roi_f32(bytes, pos + 4)?, "y")?;
+                if x < left || x > right || y < top || y > bottom {
+                    return Err(unsupported_roi("path outside ROI bounds"));
+                }
+                points.push((x, y));
+                pos += 8;
+            } else {
+                return Err(unsupported_roi("unsupported composite path segment"));
+            }
+        }
+        if contours.is_empty() || !points.is_empty() {
+            return Err(unsupported_roi("unclosed composite path"));
+        }
+        return Ok(Roi::Shape(ij_core::ShapeRoi { contours }));
+    }
+
     let header2_minimum = if roi_type == ROI_TYPE_POLYGON {
         roi_polygon_coordinate_end(bytes, version, subpixel_option)?
     } else {
@@ -5617,4 +5684,19 @@ mod tests {
         assert_eq!(load_tiff(&link).unwrap().plane(), doc.plane());
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn composite_shape_record_roundtrip() {
+    let mut doc = ImageDocument::new(
+        "ring",
+        3,
+        3,
+        PixelPlane::Gray8(vec![255, 255, 255, 255, 0, 255, 255, 255, 255]),
+    )
+    .unwrap();
+    doc.create_selection(true).unwrap();
+    let roi = doc.roi.unwrap();
+    let record = encode_roi_metadata(&roi).unwrap();
+    assert_eq!(decode_roi_metadata(&record).unwrap(), roi);
 }

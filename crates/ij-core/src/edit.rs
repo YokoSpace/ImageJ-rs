@@ -361,6 +361,12 @@ fn raster_roi_outline(
                 );
             }
         }
+        Roi::Shape(shape) => {
+            for p in &shape.contours {
+                let points:Vec<_>=p.xpoints.iter().copied().zip(p.ypoints.iter().copied()).collect();
+                raster_closed_polygon(&points,clip,plot);
+            }
+        }
         Roi::Polygon(polygon) => {
             let points: Vec<(i32, i32)> = polygon
                 .xpoints
@@ -642,7 +648,7 @@ impl ImageDocument {
                         }
                     }
                 }
-                Roi::Oval(_) | Roi::Polygon(_) => {
+                Roi::Oval(_) | Roi::Polygon(_) | Roi::Shape(_) => {
                     if let Some(mask) = &mask {
                         for y in 0..height {
                             let row = (y * width) as usize;
@@ -751,7 +757,7 @@ impl ImageDocument {
                     }
                 }
             }
-            Roi::Oval(_) | Roi::Polygon(_) => {
+            Roi::Oval(_) | Roi::Polygon(_) | Roi::Shape(_) => {
                 if let Ok(Some(mask)) = roi.raster_mask(width, height) {
                     for ly in 0..mask.height {
                         let row = ((mask.y + ly) * width) as usize;
@@ -1044,9 +1050,10 @@ impl ImageDocument {
         }
 
         if polygons.len() > 1 {
-            return Err(CoreError::InvalidOperation(
-                CREATE_SELECTION_REQUIRES_SHAPE_ROI,
-            ));
+            self.roi = Some(Roi::Shape(crate::ShapeRoi {
+                contours: polygons.into_iter().map(|(xpoints,ypoints)| PolygonRoi{xpoints,ypoints}).collect(),
+            }));
+            return Ok(());
         }
 
         let (xs, ys) = polygons.remove(0);
@@ -1180,6 +1187,3 @@ fn is_same(a: &Option<OutlineRef>, b: &Option<OutlineRef>) -> bool {
 
 pub const CREATE_SELECTION_NOT_MASK_OR_THRESHOLDED: &str =
     "This command creates a composite selection from\na mask (8-bit binary image) or from an image\nthresholded using Image>Adjust>Threshold\nThe current image is not a mask and has not\nbeen thresholded.";
-
-pub const CREATE_SELECTION_REQUIRES_SHAPE_ROI: &str =
-    "Composite selection from multiple outlines requires ShapeRoi";

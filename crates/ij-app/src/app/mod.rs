@@ -31,6 +31,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod adjust_dialogs;
+pub mod calibrate;
 mod transform_dialogs;
 pub use adjust_dialogs::PendingStackBinaryDialog;
 mod close_guard;
@@ -194,6 +195,7 @@ pub struct ImageJApp {
     pub particles: crate::dialogs::ParticleDialog,
     pub set_measurements: SetMeasurementsDialog,
     /// `Analyze > Set Scale...` window and its uncommitted values.
+    pub calibrate: Option<calibrate::CalibrateDialog>,
     pub set_scale: SetScaleDialog,
     pub pending_close: Option<PendingClose>,
     pub pending_revert: Option<ImageId>,
@@ -255,6 +257,7 @@ impl ImageJApp {
             dialogs: DialogState::new(),
             particles: crate::dialogs::ParticleDialog::default(),
             set_measurements: SetMeasurementsDialog::default(),
+            calibrate: None,
             set_scale: SetScaleDialog::default(),
             pending_close: None,
             pending_revert: None,

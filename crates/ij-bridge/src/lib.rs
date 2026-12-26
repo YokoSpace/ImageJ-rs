@@ -232,24 +232,7 @@ impl JavaOracleBridge {
         std::fs::write(dir.path().join("source.ijm"), source)?;
         let mut cmd = Command::new(&self.runner_script);
         cmd.arg("--trusted-image").arg(dir.path()).arg(&doc.title);
-        let plugin::HostProcessOutput {
-            status,
-            stdout,
-            stderr,
-        } = plugin::run_host_process(&mut cmd, self.timeout, Some(cancel))?;
-        if !status.success() {
-            if stderr.contains("[oracle-macro-aborted]") {
-                return Err(BridgeError::MacroAborted {
-                    message: stderr.trim().into(),
-                    stdout,
-                    stderr,
-                });
-            }
-            return Err(BridgeError::ProcessFailed {
-                status: status.code().unwrap_or(-1),
-                stderr,
-            });
-        }
+        let (stdout,stderr) = self.execute_trusted(&mut cmd, cancel)?;
         let path = dir.path().join("output.tif");
         if !path.is_file() {
             return Err(BridgeError::MissingExpectedOutput {
@@ -263,6 +246,28 @@ impl JavaOracleBridge {
             stderr,
             output_image: Some(load_tiff(path)?),
         })
+    }
+
+    fn execute_trusted(&self, cmd: &mut Command, cancel: &plugin::CancellationToken) -> Result<(String, String), BridgeError> {
+        let plugin::HostProcessOutput {
+            status,
+            stdout,
+            stderr,
+        } = plugin::run_host_process(cmd, self.timeout, Some(cancel))?;
+        if !status.success() {
+            if stderr.contains("[oracle-macro-aborted]") {
+                return Err(BridgeError::MacroAborted {
+                    message: stderr.trim().into(),
+                    stdout,
+                    stderr,
+                });
+            }
+            return Err(BridgeError::ProcessFailed {
+                status: status.code().unwrap_or(-1),
+                stderr,
+            });
+        }
+        Ok((stdout, stderr))
     }
 
     pub fn run_macro_on_image(
@@ -307,6 +312,8 @@ impl JavaOracleBridge {
     }
 }
 
+mod batch;
+pub use batch::{MacroSnapshot, MacroWindow};
 pub mod plugin;
 pub mod plugin_discovery;
 pub use plugin::{

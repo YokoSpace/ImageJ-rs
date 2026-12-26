@@ -496,7 +496,7 @@ impl PluginDialogSchema {
 ///
 /// The image is transferred through a temporary TIFF and the returned image is
 /// read back from a second TIFF. Supported inputs are 8-bit/16-bit/32-bit
-/// grayscale and RGB images (including composite hyperstacks),
+/// grayscale, indexed color and RGB images (including composite hyperstacks),
 /// an optional in-bounds rectangular ROI, and transferable spatial
 /// calibration/display-range metadata. Whether the plugin's `setup()` flags
 /// cover the image type is checked by the Java host, mirroring
@@ -1522,7 +1522,8 @@ impl PluginBridge {
         let shapes_match = image.slices.len() == request.image.slices.len()
             && image.width == request.image.width
             && image.height == request.image.height
-            && image.slices.iter().all(|plane| plane_kind(plane) == expected_kind);
+            && image.slices.iter().zip(&request.image.slices)
+                .all(|(plane, input)| same_filter_format(plane, input));
         if !shapes_match {
             return Err(PluginBridgeError::FilterRejected {
                 message: format!(
@@ -1634,16 +1635,19 @@ pub fn validate_filter_request(doc: &ImageDocument) -> Result<(), PluginFilterIn
     }
 
     let first_kind = plane_kind(&doc.slices[0]);
-    if first_kind == FilterPlaneKind::Color256 {
-        return Err(PluginFilterInputError::UnsupportedImageType {
-            title: doc.title.clone(),
-            detail: pixel_plane_description(&doc.slices[0]).to_string(),
-        });
+    if let PixelPlane::Color256 { lut, .. } = &doc.slices[0] {
+        // ImagePlus.setTypeToColor256 keeps grayscale and pseudocolor LUTs as GRAY8.
+        if !lut.is_color() || ij_core::is_pseudo_color_lut(lut) {
+            return Err(PluginFilterInputError::UnsupportedImageType {
+                title: doc.title.clone(),
+                detail: "indexed palette would reopen as grayscale".to_string(),
+            });
+        }
     }
-    if doc.slices.iter().any(|plane| plane_kind(plane) != first_kind) {
+    if doc.slices.iter().any(|plane| !same_filter_format(plane, &doc.slices[0])) {
         return Err(PluginFilterInputError::UnsupportedImageType {
             title: doc.title.clone(),
-            detail: "the stack mixes different pixel types".to_string(),
+            detail: "the stack mixes different pixel types or palettes".to_string(),
         });
     }
 
@@ -1664,7 +1668,7 @@ pub fn validate_filter_request(doc: &ImageDocument) -> Result<(), PluginFilterIn
         // FileSaver cannot store a non-default display range for RGB images
         // (FileSaver.java 775-784), and the 8-bit LUT/display contract keeps
         // its previous 0..255 requirement.
-        FilterPlaneKind::Gray8 | FilterPlaneKind::Rgb => {
+        FilterPlaneKind::Gray8 | FilterPlaneKind::Color256 | FilterPlaneKind::Rgb => {
             let default_range = DisplayRange {
                 min: 0.0,
                 max: 255.0,
@@ -1699,7 +1703,6 @@ pub fn validate_filter_request(doc: &ImageDocument) -> Result<(), PluginFilterIn
                 });
             }
         }
-        FilterPlaneKind::Color256 => unreachable!("rejected above"),
     }
     if let Some(levels) = &doc.threshold {
         return Err(PluginFilterInputError::UnsupportedMetadata {
@@ -1741,7 +1744,7 @@ pub fn validate_filter_request(doc: &ImageDocument) -> Result<(), PluginFilterIn
                 detail: "oval selections are not supported".to_string(),
             });
         }
-        Some(Roi::Polygon(_)) => {
+        Some(Roi::Polygon(_) | Roi::Shape(_)) => {
             return Err(PluginFilterInputError::UnsupportedRoi {
                 detail: "polygon selections are not supported".to_string(),
             });
@@ -1771,13 +1774,12 @@ pub fn validate_filter_request(doc: &ImageDocument) -> Result<(), PluginFilterIn
     Ok(())
 }
 
-fn pixel_plane_description(plane: &PixelPlane) -> &'static str {
-    match plane {
-        PixelPlane::Gray8(_) => "8-bit grayscale",
-        PixelPlane::Color256 { .. } => "8-bit indexed color (LUT)",
-        PixelPlane::Gray16(_) => "16-bit grayscale",
-        PixelPlane::Gray32(_) => "32-bit float grayscale",
-        PixelPlane::ColorRgb(_) => "24-bit RGB color",
+pub fn same_filter_format(a: &PixelPlane, b: &PixelPlane) -> bool {
+    match (a, b) {
+        (PixelPlane::Color256 { lut: left, .. }, PixelPlane::Color256 { lut: right, .. }) => {
+            left == right
+        }
+        _ => plane_kind(a) == plane_kind(b),
     }
 }
 

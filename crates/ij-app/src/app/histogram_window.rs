@@ -29,10 +29,24 @@ impl HistogramWindowState {
         ]
     }
 
+    fn calibrated(&self, raw: f64) -> f64 {
+        let Some(density) = &self.summary.density else { return raw };
+        let value = density.evaluate(raw);
+        if density.zero_clip && value < 0.0 { 0.0 } else { value }
+    }
+
+    pub fn endpoints(&self) -> (f64, f64) {
+        (self.calibrated(self.summary.hmin), self.calibrated(self.summary.hmax))
+    }
+
+    fn bin_value(&self, index: usize) -> f64 {
+        self.calibrated(self.summary.hmin + index as f64 * self.summary.bin_size)
+    }
+
     pub fn bin_tsv(&self) -> String {
         let mut out = String::new();
         for (index, count) in self.summary.counts.iter().enumerate() {
-            let value = self.summary.hmin + index as f64 * self.summary.bin_size;
+            let value = self.bin_value(index);
             out.push_str(&format!("{}\t{count}\n", format_ij_num(value)));
         }
         out
@@ -68,7 +82,7 @@ impl ImageJApp {
                         }
                     });
                     ui.separator();
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(256.0, 150.0), Sense::hover());
+                    let (rect, response) = ui.allocate_exact_size(egui::vec2(256.0, 150.0), Sense::hover());
                     let highest = window.summary.counts.iter().copied().max().unwrap_or(0).max(1);
                     let painter = ui.painter();
                     for (index, count) in window.summary.counts.iter().enumerate() {
@@ -80,6 +94,18 @@ impl ImageJApp {
                         );
                     }
                     ui.separator();
+                    let (left, right) = window.endpoints();
+                    ui.horizontal(|ui| {
+                        ui.label(format_ij_num(left));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(format_ij_num(right));
+                        });
+                    });
+                    if let Some(pos) = response.hover_pos() {
+                        let index = ((pos.x - rect.left()) as usize).min(255);
+                        response.on_hover_text(format!("Value: {}  Count: {}",
+                            format_ij_num(window.bin_value(index)), window.summary.counts[index]));
+                    }
                     let labels = window.stats_labels();
                     ui.columns(2, |columns| {
                         for label in &labels[..3] {

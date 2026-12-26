@@ -154,3 +154,69 @@ fn limit_to_threshold_limits_histogram_counts_without_changing_pixels() {
         assert_eq!(session.active_doc().unwrap(), &doc);
     }
 }
+
+#[test]
+fn calibrated_histogram_bins() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let mut app = ImageJApp::new();
+    let ctx = Context::default();
+    let mut doc =
+        ImageDocument::new("quadratic", 4, 1, PixelPlane::Gray8(vec![0, 1, 2, 3])).unwrap();
+    doc.density = Some(ij_core::DensityCalibration {
+        coefficients: vec![0., 0., 1.],
+        unit: "OD".into(),
+        zero_clip: false,
+    });
+    // HistogramWindow.java 435-467 uses getCValue for each raw bin. The macro
+    // getHistogram x array instead interpolates endpoints (Functions.java 1977).
+    let java = bridge
+        .run_macro_on_image(
+            &doc,
+            "getHistogram(v,c,256); for(i=0;i<4;i++) print(calibrate(i),c[i]);",
+        )
+        .unwrap();
+    app.session.insert_doc(doc);
+    app.perform(AppAction::Histogram, &ctx);
+    app.session.active_doc_mut().unwrap().density = None;
+    let window = app.histogram_window.as_ref().unwrap();
+    assert_eq!(&window.summary.counts[..4], &[1, 1, 1, 1]);
+    let rows = window
+        .bin_tsv()
+        .lines()
+        .take(4)
+        .map(|s| s.replace('\t', " "))
+        .collect::<Vec<_>>();
+    assert_eq!(rows, java.stdout.lines().collect::<Vec<_>>());
+    assert_eq!(window.endpoints(), (0., 65025.));
+}
+
+#[test]
+fn signed_histogram_limit() {
+    let mut app = ImageJApp::new();
+    let ctx = Context::default();
+    let mut doc = ImageDocument::new(
+        "signed",
+        4,
+        1,
+        PixelPlane::Gray16(vec![32766, 32767, 32768, 32769]),
+    )
+    .unwrap();
+    doc.density = Some(ij_core::DensityCalibration::signed16());
+    doc.threshold = Some(ThresholdLevels {
+        lower: 32767.,
+        upper: 32768.,
+    });
+    app.session.insert_doc(doc);
+    app.session.results.config.flags |= MeasurementFlags::LIMIT;
+    app.perform(AppAction::Histogram, &ctx);
+    let window = app.histogram_window.as_ref().unwrap();
+    let h = &window.summary;
+    // ShortStatistics.java 88-115 bins raw values before calibrating extrema.
+    assert_eq!(window.endpoints(), (-1., 0.));
+    assert_eq!((h.hmin, h.hmax, h.min, h.max), (32767., 32768., -1., 0.));
+    assert_eq!(
+        (h.counts[0], h.counts[128], h.counts.iter().sum::<u64>()),
+        (1, 1, 2)
+    );
+    assert_eq!(window.bin_tsv().lines().next(), Some("-1\t1"));
+}

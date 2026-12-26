@@ -158,6 +158,13 @@ pub fn hit_test(roi: &Roi, screen: (f64, f64), mag: f64, src_origin: (f64, f64))
             // Line contains is false for 1-pixel line (Line.java:567)
             RoiHit::Outside
         }
+        Roi::Shape(shape) => {
+            let x = off_screen_x(sx, mag, src_origin.0);
+            let y = off_screen_y(sy, mag, src_origin.1);
+            if shape.contours.iter().fold(false, |inside,p| inside ^ point_in_polygon(x,y,&p.xpoints,&p.ypoints)) {
+                RoiHit::Inside
+            } else { RoiHit::Outside }
+        }
         Roi::Polygon(p) => {
             let ox = off_screen_x(sx, mag, src_origin.0);
             let oy = off_screen_y(sy, mag, src_origin.1);
@@ -203,6 +210,12 @@ pub fn move_by(roi: &Roi, dx: i32, dy: i32) -> Roi {
             x2: l.x2 + dx,
             y2: l.y2 + dy,
         }),
+        Roi::Shape(_) => {
+            let mut moved = roi.clone();
+            let (x,y,_,_) = roi.bounds();
+            moved.set_location(x+dx,y+dy);
+            moved
+        }
         Roi::Polygon(p) => Roi::Polygon(PolygonRoi {
             xpoints: p.xpoints.iter().map(|&x| x + dx).collect(),
             ypoints: p.ypoints.iter().map(|&y| y + dy).collect(),
@@ -352,7 +365,7 @@ pub fn drag_handle(roi: &Roi, handle: u8, image_xy: (i32, i32)) -> Roi {
             }
             _ => roi.clone(),
         },
-        Roi::Polygon(_) => roi.clone(),
+        Roi::Shape(_) | Roi::Polygon(_) => roi.clone(),
         Roi::Point(p) => {
             let mut next = p.clone();
             if let Some(point) = next.points.get_mut(handle as usize) {
@@ -518,7 +531,7 @@ pub fn nudge(roi: &Roi, a: Arrow, img_w: u32, img_h: u32) -> Roi {
                 ypoints: p.ypoints.iter().map(|&y| y + dy).collect(),
             })
         }
-        Roi::Point(_) | Roi::Angle(_) => {
+        Roi::Shape(_) | Roi::Point(_) | Roi::Angle(_) => {
             let (x, y, w, h) = roi.bounds();
             let (dx, dy) = match a {
                 Arrow::Up => (0, -1),
@@ -686,7 +699,7 @@ pub fn nudge_corner(roi: &Roi, a: Arrow, img_w: u32, img_h: u32) -> Roi {
                 y2,
             })
         }
-        Roi::Polygon(_) | Roi::Point(_) | Roi::Angle(_) => {
+        Roi::Shape(_) | Roi::Polygon(_) | Roi::Point(_) | Roi::Angle(_) => {
             // PolygonRoi is type > OVAL, so Roi.java line 1233 returns early without changes.
             roi.clone()
         }

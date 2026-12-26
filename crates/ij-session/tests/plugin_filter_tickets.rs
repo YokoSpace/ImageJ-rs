@@ -548,3 +548,49 @@ fn output_validation_failure_leaves_undo_dirty_results_and_macro_unchanged() {
     ));
     assert_eq!(state(&session, id), before);
 }
+
+#[test]
+fn indexed_ticket_accepts_indices_but_rejects_palette_changes_atomically() {
+    let mut lut = ij_core::Lut256::default();
+    for i in 0..256 {
+        lut.r[i] = (113 * i) as u8;
+    }
+    let mut session = Session::new();
+    let id = session.insert_doc(
+        ImageDocument::new(
+            "indexed",
+            2,
+            1,
+            PixelPlane::Color256 {
+                pixels: vec![7, 241],
+                lut: Box::new(lut),
+            },
+        )
+        .unwrap(),
+    );
+    let before = state(&session, id);
+    for corrupt in [true, false] {
+        let prepared = session
+            .prepare_plugin_filter(id, "fixtures.IndexedFilter", &[fixture_jar_path()], "")
+            .unwrap();
+        let mut run = fake_run(&prepared.request, false);
+        if let PixelPlane::Color256 { pixels, lut } = &mut run.image.slices[0] {
+            pixels.swap(0, 1);
+            if corrupt {
+                lut.g[99] ^= 1;
+            }
+        }
+        let expected = run.image.slices.clone();
+        let result = session.apply_plugin_filter_run(prepared.ticket, run);
+        if corrupt {
+            assert!(matches!(
+                result,
+                Err(SessionError::InvalidPluginFilterOutput(_))
+            ));
+            assert_eq!(state(&session, id), before);
+        } else {
+            result.unwrap();
+            assert_eq!(session.get_image(id).unwrap().slices, expected);
+        }
+    }
+}

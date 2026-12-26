@@ -799,7 +799,7 @@ impl ImageJApp {
                             Roi::Rect(r) => Some(DragAction::Rect(r.x, r.y, r.width, r.height)),
                             Roi::Oval(r) => Some(DragAction::Oval(r.x, r.y, r.width, r.height)),
                             Roi::Line(l) => Some(DragAction::Line(l.x1, l.y1, l.x2, l.y2)),
-                            Roi::Polygon(_) | Roi::Polyline(_) => None,
+                            Roi::Shape(_) | Roi::Polygon(_) | Roi::Polyline(_) => None,
                             Roi::Point(p) => Some(DragAction::Point(p.points.clone())),
                             Roi::Angle(a) => Some(DragAction::Angle(a.points)),
                         };
@@ -1130,22 +1130,29 @@ impl ImageJApp {
                         );
                         painter.line_segment([p1, p2], stroke);
                     }
-                    Roi::Polygon(p) => {
-                        let pts: Vec<Pos2> = p
-                            .xpoints
-                            .iter()
-                            .zip(&p.ypoints)
-                            .map(|(&x, &y)| {
-                                Pos2::new(
-                                    x as f32 * z + img_rect.min.x,
-                                    y as f32 * z + img_rect.min.y,
-                                )
-                            })
-                            .collect();
-                        if pts.len() >= 3 {
-                            for i in 0..pts.len() {
-                                let next = if i + 1 == pts.len() { 0 } else { i + 1 };
-                                painter.line_segment([pts[i], pts[next]], stroke);
+                    Roi::Shape(_) | Roi::Polygon(_) => {
+                        let contours = match roi {
+                            Roi::Shape(s) => s.contours.as_slice(),
+                            Roi::Polygon(p) => std::slice::from_ref(p),
+                            _ => unreachable!(),
+                        };
+                        for p in contours {
+                            let pts: Vec<Pos2> = p
+                                .xpoints
+                                .iter()
+                                .zip(&p.ypoints)
+                                .map(|(&x, &y)| {
+                                    Pos2::new(
+                                        x as f32 * z + img_rect.min.x,
+                                        y as f32 * z + img_rect.min.y,
+                                    )
+                                })
+                                .collect();
+                            if pts.len() >= 3 {
+                                for i in 0..pts.len() {
+                                    let next = if i + 1 == pts.len() { 0 } else { i + 1 };
+                                    painter.line_segment([pts[i], pts[next]], stroke);
+                                }
                             }
                         }
                     }

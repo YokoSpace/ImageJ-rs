@@ -20756,15 +20756,15 @@ fn parity_create_selection_binary_and_threshold_parity() {
     session_zero.dispatch(Command::CreateSelection).unwrap();
     assert!(session_zero.active_doc().unwrap().roi.is_none());
 
-    // 9. Composite / disjoint blobs -> returns error explaining ShapeRoi requirement
+    // 9. Composite / disjoint blobs
     let mut pixels_disjoint = vec![0u8; 400];
     pixels_disjoint[2 * 20 + 2] = 255;
     pixels_disjoint[10 * 20 + 10] = 255;
     let doc_disjoint = ImageDocument::new("test", 20, 20, PixelPlane::Gray8(pixels_disjoint)).unwrap();
     let mut session_disjoint = Session::new();
     session_disjoint.insert_doc(doc_disjoint);
-    let err_comp = session_disjoint.dispatch(Command::CreateSelection).unwrap_err();
-    assert!(err_comp.to_string().contains("ShapeRoi"));
+    session_disjoint.dispatch(Command::CreateSelection).unwrap();
+    assert!(matches!(session_disjoint.active_doc().unwrap().roi,Some(Roi::Shape(_))));
 }
 
 // ---------------------------------------------------------------------------
@@ -30482,6 +30482,52 @@ fn parity_bmp() {
 }
 
 #[test]
+fn composite_selection_pixels() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for bits in [
+        "0000001000000000001000000",
+        "1111110001100011000111111",
+        "1000001000000000000000000",
+        "1000100000000000000010001",
+    ] {
+        let pixels: Vec<_> = bits.bytes().map(|b| (b - b'0') * 255).collect();
+        let mut script = String::from("newImage(\"test\",\"8-bit black\",5,5,1);");
+        for (i, v) in pixels.iter().enumerate() {
+            script.push_str(&format!("setPixel({},{},{v});", i % 5, i / 5));
+        }
+        script.push_str(r#"run("Create Selection"); getSelectionBounds(x,y,w,h); s=""; for(i=0;i<25;i++) s=s+selectionContains(i%5,floor(i/5)); print("ROI="+selectionType+","+x+","+y+","+w+","+h+","+s);"#);
+        let java = bridge.eval_macro(&script).unwrap();
+        let mut session = Session::new();
+        session.insert_doc(ImageDocument::new("test", 5, 5, PixelPlane::Gray8(pixels)).unwrap());
+        session.dispatch(Command::CreateSelection).unwrap();
+        let roi = session.active_doc().unwrap().roi.as_ref().unwrap();
+        let (x, y, w, h) = roi.bounds();
+        let mask = roi.raster_mask(5, 5).unwrap().unwrap();
+        let actual: String = (0..25)
+            .map(|i| {
+                if mask.contains(i % 5, i / 5) {
+                    '1'
+                } else {
+                    '0'
+                }
+            })
+            .collect();
+        let kind = if matches!(roi, Roi::Polygon(_)) { 4 } else { 9 };
+        assert_eq!(
+            oracle_line(&java.stdout, "ROI="),
+            format!("ROI={kind},{x},{y},{w},{h},{actual}")
+        );
+        assert_eq!(actual, bits);
+        let doc = session.active_doc_mut().unwrap();
+        let expected = doc.plane().clone();
+        assert_eq!(doc.create_roi_mask().unwrap().plane(), &expected);
+        *doc.plane_mut() = PixelPlane::Gray8(vec![255; 25]);
+        doc.clear_outside([0; 3]).unwrap();
+        assert_eq!(doc.plane(), &expected);
+    }
+}
+
+#[test]
 fn parity_gif() {
     let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -30628,4 +30674,26 @@ fn parity_raw() {
             );
         }
     }
+}
+
+#[test]
+fn composite_clipped_crop() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let java=bridge.eval_macro(r#"newImage("t","8-bit black",5,5,1);setPixel(0,0,255);setPixel(4,4,255);run("Create Selection");setSelectionLocation(-1,0);run("Crop");getSelectionBounds(x,y,w,h);print("CROP="+getWidth()+","+getHeight()+","+selectionType+","+x+","+y+","+w+","+h);"#).unwrap();
+    let mut pixels = vec![0; 25];
+    pixels[0] = 255;
+    pixels[24] = 255;
+    let mut doc = ImageDocument::new("crop", 5, 5, PixelPlane::Gray8(pixels)).unwrap();
+    doc.create_selection(true).unwrap();
+    doc.roi.as_mut().unwrap().set_location(-1, 0);
+    assert_eq!(doc.measure().unwrap().area, 1.0);
+    doc.crop().unwrap();
+    let roi = doc.roi.as_ref().unwrap();
+    assert!(matches!(roi, Roi::Shape(_)));
+    let (x, y, w, h) = roi.bounds();
+    assert_eq!(
+        oracle_line(&java.stdout, "CROP="),
+        format!("CROP={},{},9,{x},{y},{w},{h}", doc.width, doc.height)
+    );
+    assert_eq!(doc.plane(), &PixelPlane::Gray8(vec![0]));
 }

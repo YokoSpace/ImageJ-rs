@@ -89,3 +89,39 @@ fn particle_dialog_opens_and_applies() {
  app.session.dispatch(ij_session::Command::RoiManagerSelect { index: 0 }).unwrap();
  assert!(app.session.active_doc().unwrap().roi.is_some());
 }
+
+#[test]
+fn composite_manager_roundtrip() {
+    use ij_core::{ImageDocument, PixelPlane};
+    let ctx = Context::default();
+    let mut app = ImageJApp::new();
+    let mut pixels = vec![255; 25];
+    pixels[12] = 0;
+    let id = app
+        .session
+        .insert_doc(ImageDocument::new("ring", 5, 5, PixelPlane::Gray8(pixels)).unwrap());
+    app.session.dispatch(Command::CreateSelection).unwrap();
+    let saved = app.session.active_doc().unwrap().roi.clone();
+    click(&ctx, &mut app, "Add");
+    app.session
+        .dispatch(Command::MakeRectRoi {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        })
+        .unwrap();
+    app.session
+        .dispatch(Command::RoiManagerSelect { index: 0 })
+        .unwrap();
+    assert_eq!(app.session.active_doc().unwrap().roi, saved);
+    for _ in 0..2 {
+        let output = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| app.render_image_canvas_content(ui, id));
+        });
+        let edges=output.shapes.iter().filter(|s|matches!(&s.shape,egui::Shape::LineSegment{stroke,..} if stroke.color==egui::Color32::YELLOW)).count();
+        assert_eq!(edges, 8);
+    }
+    click(&ctx, &mut app, "Measure");
+    assert_eq!(app.session.results.rows[0].area, 24.0);
+}
