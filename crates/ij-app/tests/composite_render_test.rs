@@ -199,3 +199,27 @@ fn composite_canvas_rounds_byte_bounds_as_each_channel_is_selected() {
     app.navigate_position_active(1, 1, 1).unwrap();
     check_canvas(&mut app, &ctx, &stdout, "back");
 }
+
+#[test]
+fn native_canvas_preserves_java_byte_levels_without_dithering() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ramp.tif");
+    let stdout = oracle(&format!(
+        r#"
+        newImage("ramp","8-bit black",256,1,1);
+        for(x=0;x<256;x++) setPixel(x,0,x);
+        saveAs("Tiff","{}");
+        print("ramp="+call("tools.oracle.UiProbe.imageRenderedRgb",""));
+    "#,
+        path.display()
+    ));
+    let mut app = ImageJApp::new();
+    app.open_tiff_file(path).unwrap();
+    check_canvas(&mut app, &Context::default(), &stdout, "ramp");
+    // ImageCanvas.paint draws the original RGB values at 100%. The native
+    // shader runs after the egui texture upload, outside the headless frame.
+    assert!(
+        !ij_app::native_options().dithering,
+        "the native renderer must not add noise after the ImageJ texture upload"
+    );
+}
