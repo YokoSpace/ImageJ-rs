@@ -308,6 +308,8 @@ pub struct DialogState {
     pub new_image_defaults: NewImageDefaults,
     pub math: Option<MathDialog>,
     pub math_defaults: MathDefaults,
+    pub background: Option<BackgroundDialog>,
+    pub background_defaults: Option<ij_core::BackgroundOptions>,
     pub maxima: Option<MaximaDialog>,
     pub maxima_defaults: Option<(ij_session::MaximaOptions, ij_session::MaximaOutput)>,
     pub enhance: Option<(ImageId, ij_core::enhance::EnhanceOptions)>,
@@ -383,6 +385,8 @@ impl DialogState {
             new_image_defaults: NewImageDefaults::default(),
             math: None,
             math_defaults: MathDefaults::default(),
+            background: None,
+            background_defaults: None,
             maxima: None,
             maxima_defaults: None,
             enhance: None,
@@ -714,4 +718,12 @@ pub struct MaximaDialog {
     pub(crate) previous: Option<ij_session::MaximaOptions>,
     pub(crate) original_roi: Option<ij_core::Roi>,
     pub(crate) count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackgroundDialog {
+    pub source: ImageId,
+    pub options: ij_core::BackgroundOptions,
+    pub preview: bool,
+    pub(crate) preview_pixels: Option<(u64, ij_core::BackgroundOptions, Vec<u8>)>,
 }

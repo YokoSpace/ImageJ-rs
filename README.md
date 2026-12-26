@@ -23,7 +23,7 @@ To open a TIFF at startup:
 cargo run --release -p ij-app -- /path/to/image.tif
 ```
 
-You can also use **File → Open** for TIFF, PNG, and JPEG images. For a quick tour without an image file, choose **File → New → Image...**, select an 8-bit ramp, draw a rectangle, and select **Analyze → Measure** to see the Results window. The TIFF reader handles PackBits, Deflate, and LZW compression for its supported image types. The app is still being developed, so save a copy of valuable images before editing them.
+You can also use **File → Open** for TIFF, PNG, JPEG, BMP, and GIF images. For a quick tour without an image file, choose **File → New → Image...**, select an 8-bit ramp, draw a rectangle, and select **Analyze → Measure** to see the Results window. The TIFF reader handles PackBits, Deflate, and LZW compression for its supported image types. The app is still being developed, so save a copy of valuable images before editing them.
 
 ## What works today
 
@@ -37,8 +37,16 @@ You can also use **File → Open** for TIFF, PNG, and JPEG images. For a quick t
 - TIFF, PNG, and JPEG opening and saving, plus Results table export. PNG and TIFF preserve pixels on supported lossless round trips; JPEG uses lossy compression.
 - Hyperstack C/Z/T navigation, slice animation, and the ImageJ-style native macOS menu bar (the in-window menu is used on other platforms).
 - A Java compatibility path for a **limited subset** of classic ImageJ plug-ins and an API for Rust image plug-ins, described below.
+- Convert between images and stacks, edit C/Z/T axes, split and merge channels, project a Z stack, threshold indexed images, enhance contrast, and run FFT and Inverse FFT.
+- Create and measure composite ROIs (ShapeRoi) from masks with holes or separate regions. Analyze → Calibrate offers Straight Line and Invert for density calibration. You can also keep or remove an existing calibration.
+- Subtract Background supports rolling ball and sliding paraboloid, with preview and stack processing.
+- Find Maxima offers six outputs including Single Points, Maxima Within Tolerance, Segmented Particles, Point Selection, List, and Count.
+- Read and write BMP, GIF, and image sequences. GIF export writes all slices. Frame delays and loop counts are lost, and color reduction above 256 colors can differ from Java.
+- Raw import requires explicit dimensions and layout. Packed bitmaps, planar RGB, and virtual stacks are unsupported. Raw export omits headers and gaps. Text Image exports the active slice and reads UTF-8 numeric matrices without Java hexadecimal floating-point literals.
 
-The [Phase 3 daily workflow](docs/roadmap_phase3_practical_workflows.md) and [Phase 4 Wave 1](docs/roadmap_phase4_completeness.md) are implemented for the tested image types. The project remains narrower than ImageJ: some TIFF variants, advanced plug-in APIs and dialogs, and specialized image commands are not yet supported. Text uses a small built-in bitmap font. Disjoint or holed masks that require ImageJ's composite ShapeRoi remain unsupported.
+**Run only trusted `.ijm` files in Macro Editor.** You can edit and replay recorded macros in Java. Macro Results appear separately from the desktop measurement table. Macros run without a sandbox and can modify files.
+
+The [command ledger](docs/command_ledger.md) marks the original verification targets as RustTier1 and additional tested native commands as RustNative. JavaBridge identifies remaining Java registrations without guaranteeing execution. Some TIFF variants and specialized operations are unsupported. Text uses a built-in bitmap font.
 
 ## Benchmarks
 
@@ -52,7 +60,7 @@ Peak RSS includes the runtime and temporary buffers. Parallel Rust used more mem
 
 ## Classic ImageJ plug-ins
 
-The **Plugins → Installed Plugins** window can scan a classic ImageJ plug-ins directory and inspect entries. After a catalog has been scanned and inspected, it is cached and compatible entries also appear directly in the **Plugins** menu for one-click execution. A separate Java process runs supported plain `PlugInFilter` classes on 8-bit, 16-bit, 32-bit, and RGB images. It handles single slices and ordinary stacks, including filters that declare `DOES_STACKS`. One standard `GenericDialog` with numeric, string, choice, and checkbox fields can be shown in egui. Indexed-color images, hyperstacks, non-rectangular ROIs, advanced filter flags, and more complex dialogs remain outside this compatibility path.
+The **Plugins → Installed Plugins** window can scan a classic ImageJ plug-ins directory and inspect entries. After a catalog has been scanned and inspected, it is cached and compatible entries also appear directly in the **Plugins** menu for one-click execution. A separate Java process runs supported plain `PlugInFilter` classes on 8-bit, 16-bit, 32-bit, and RGB images. It handles single slices and ordinary stacks, including filters that declare `DOES_STACKS`. One standard `GenericDialog` with numeric, string, choice, and checkbox fields can be shown in egui. Compatible filters can also receive indexed images, hyperstacks, and in-bounds area ROIs. Palette and filter flag restrictions apply, and complex dialogs remain unsupported.
 
 Plug-ins do **not** run in a security sandbox. Run only code you trust. The [`ij-plugin-api` crate](crates/ij-plugin-api/) also provides a typed Rust image plug-in interface with transactional document updates.
 
@@ -89,7 +97,7 @@ cargo run -p ij-cli -- doctor
 | Path | Purpose |
 | --- | --- |
 | [`crates/ij-core/`](crates/ij-core/) | Pure image, ROI, measurement, and processing logic |
-| [`crates/ij-io/`](crates/ij-io/) | TIFF, PNG, and JPEG reading and writing |
+| [`crates/ij-io/`](crates/ij-io/) | Image codecs and sequence I/O |
 | [`crates/ij-session/`](crates/ij-session/) | Documents, commands, results, and macro recording |
 | [`crates/ij-app/`](crates/ij-app/) | Desktop application |
 | [`crates/ij-bridge/`](crates/ij-bridge/) | Java oracle and plug-in process bridges |

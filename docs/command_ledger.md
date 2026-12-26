@@ -4,7 +4,11 @@ Generated from `original_imagej/ij/Menus.java` and `original_imagej/IJ_Props.txt
 
 - Total registered menu commands: **414**
 - Rust Vertical Slice 1 target (`RustTier1`): **18**
-- Delegated to Java compatibility session (`JavaBridge`): **396**
+- Additional commands with verified native support (`RustNative`): **27**
+- Remaining Java reference entries (`JavaBridge`): **369**
+
+Native support covers tested workflows only. `JavaBridge` records the reference registration
+and does not guarantee execution or rule out partial Rust support. See the [README](../README.md) for limits.
 
 | Key | Menu section | Command label | Shortcut | Java class | Arg | Target tier |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -53,10 +57,10 @@ Generated from `original_imagej/ij/Menus.java` and `original_imagej/IJ_Props.txt
 | `menus_43` | Menus.java (process) | `Smooth` | `Shift+S` | `ij.plugin.filter.Filters` | `smooth` | `JavaBridge` |
 | `menus_44` | Menus.java (process) | `Sharpen` | `` | `ij.plugin.filter.Filters` | `sharpen` | `JavaBridge` |
 | `menus_45` | Menus.java (process) | `Find Edges` | `` | `ij.plugin.filter.Filters` | `edge` | `JavaBridge` |
-| `menus_46` | Menus.java (process) | `Find Maxima...` | `` | `ij.plugin.filter.MaximumFinder` | `` | `JavaBridge` |
-| `menus_47` | Menus.java (process) | `Enhance Contrast...` | `` | `ij.plugin.ContrastEnhancer` | `` | `JavaBridge` |
+| `menus_46` | Menus.java (process) | `Find Maxima...` | `` | `ij.plugin.filter.MaximumFinder` | `` | `RustNative` |
+| `menus_47` | Menus.java (process) | `Enhance Contrast...` | `` | `ij.plugin.ContrastEnhancer` | `` | `RustNative` |
 | `menus_48` | Menus.java (process) | `Image Calculator...` | `` | `ij.plugin.ImageCalculator` | `` | `JavaBridge` |
-| `menus_49` | Menus.java (process) | `Subtract Background...` | `` | `ij.plugin.filter.BackgroundSubtracter` | `` | `JavaBridge` |
+| `menus_49` | Menus.java (process) | `Subtract Background...` | `` | `ij.plugin.filter.BackgroundSubtracter` | `` | `RustNative` |
 | `menus_50` | Menus.java (analyzeMenu) | `Measure` | `M` | `ij.plugin.filter.Analyzer` | `` | `RustTier1` |
 | `menus_51` | Menus.java (analyzeMenu) | `Analyze Particles...` | `` | `ij.plugin.filter.ParticleAnalyzer` | `` | `JavaBridge` |
 | `menus_52` | Menus.java (analyzeMenu) | `Summarize` | `` | `ij.plugin.filter.Analyzer` | `sum` | `JavaBridge` |
@@ -65,7 +69,7 @@ Generated from `original_imagej/ij/Menus.java` and `original_imagej/IJ_Props.txt
 | `menus_55` | Menus.java (analyzeMenu) | `Clear Results` | `` | `ij.plugin.filter.Analyzer` | `clear` | `RustTier1` |
 | `menus_56` | Menus.java (analyzeMenu) | `Set Measurements...` | `` | `ij.plugin.filter.Analyzer` | `set` | `RustTier1` |
 | `menus_57` | Menus.java (analyzeMenu) | `Set Scale...` | `` | `ij.plugin.filter.ScaleDialog` | `` | `JavaBridge` |
-| `menus_58` | Menus.java (analyzeMenu) | `Calibrate...` | `` | `ij.plugin.filter.Calibrator` | `` | `JavaBridge` |
+| `menus_58` | Menus.java (analyzeMenu) | `Calibrate...` | `` | `ij.plugin.filter.Calibrator` | `` | `RustNative` |
 | `menus_59` | Menus.java (analyzeMenu) | `Histogram` | `` | `ij.plugin.Histogram` | `` | `RustTier1` |
 | `menus_60` | Menus.java (analyzeMenu) | `Plot Profile` | `K` | `ij.plugin.Profiler` | `plot` | `JavaBridge` |
 | `menus_61` | Menus.java (analyzeMenu) | `Surface Plot...` | `` | `ij.plugin.SurfacePlotter` | `` | `JavaBridge` |
@@ -87,10 +91,10 @@ Generated from `original_imagej/ij/Menus.java` and `original_imagej/IJ_Props.txt
 | `new03` | File/New | `Text Window` | `N` | `ij.plugin.NewPlugin` | `text` | `JavaBridge` |
 | `new04` | File/New | `Internal Clipboard` | `` | `ij.plugin.Clipboard` | `show` | `JavaBridge` |
 | `new05` | File/New | `System Clipboard` | `V` | `ij.plugin.Clipboard` | `showsys` | `JavaBridge` |
-| `import01` | File/Import | `Image Sequence...` | `` | `ij.plugin.FolderOpener` | `` | `JavaBridge` |
-| `import02` | File/Import | `Raw...` | `` | `ij.plugin.Raw` | `` | `JavaBridge` |
+| `import01` | File/Import | `Image Sequence...` | `` | `ij.plugin.FolderOpener` | `` | `RustNative` |
+| `import02` | File/Import | `Raw...` | `` | `ij.plugin.Raw` | `` | `RustNative` |
 | `import03` | File/Import | `LUT... ` | `` | `ij.plugin.LutLoader` | `` | `JavaBridge` |
-| `import04` | File/Import | `Text Image... ` | `` | `ij.plugin.TextReader` | `` | `JavaBridge` |
+| `import04` | File/Import | `Text Image... ` | `` | `ij.plugin.TextReader` | `` | `RustNative` |
 | `import05` | File/Import | `Text File... ` | `` | `ij.plugin.TextFileReader` | `` | `JavaBridge` |
 | `import06` | File/Import | `Results... ` | `` | `ij.plugin.SimpleCommands` | `import` | `JavaBridge` |
 | `import07` | File/Import | `Table... ` | `` | `ij.plugin.SimpleCommands` | `table` | `JavaBridge` |
@@ -100,14 +104,14 @@ Generated from `original_imagej/ij/Menus.java` and `original_imagej/IJ_Props.txt
 | `import11` | File/Import | `AVI...` | `` | `ij.plugin.AVI_Reader` | `` | `JavaBridge` |
 | `import12` | File/Import | `XY Coordinates... ` | `` | `ij.plugin.XY_Reader` | `` | `JavaBridge` |
 | `save01` | File/Save A | `Tiff...` | `` | `ij.plugin.filter.Writer` | `tiff` | `RustTier1` |
-| `save02` | File/Save A | `Gif...` | `` | `ij.plugin.filter.Writer` | `gif` | `JavaBridge` |
+| `save02` | File/Save A | `Gif...` | `` | `ij.plugin.filter.Writer` | `gif` | `RustNative` |
 | `save03` | File/Save A | `Jpeg...` | `` | `ij.plugin.filter.Writer` | `jpeg` | `RustTier1` |
-| `save04` | File/Save A | `Text Image...` | `` | `ij.plugin.filter.Writer` | `text` | `JavaBridge` |
+| `save04` | File/Save A | `Text Image...` | `` | `ij.plugin.filter.Writer` | `text` | `RustNative` |
 | `save05` | File/Save A | `ZIP...` | `` | `ij.plugin.filter.Writer` | `zip` | `JavaBridge` |
-| `save06` | File/Save A | `Raw Data...` | `` | `ij.plugin.filter.Writer` | `raw` | `JavaBridge` |
-| `save07` | File/Save A | `Image Sequence... ` | `` | `ij.plugin.StackWriter` | `` | `JavaBridge` |
+| `save06` | File/Save A | `Raw Data...` | `` | `ij.plugin.filter.Writer` | `raw` | `RustNative` |
+| `save07` | File/Save A | `Image Sequence... ` | `` | `ij.plugin.StackWriter` | `` | `RustNative` |
 | `save08` | File/Save A | `AVI... ` | `` | `ij.plugin.filter.AVI_Writer` | `` | `JavaBridge` |
-| `save09` | File/Save A | `BMP...` | `` | `ij.plugin.filter.Writer` | `bmp` | `JavaBridge` |
+| `save09` | File/Save A | `BMP...` | `` | `ij.plugin.filter.Writer` | `bmp` | `RustNative` |
 | `save10` | File/Save A | `PNG...` | `` | `ij.plugin.filter.Writer` | `png` | `RustTier1` |
 | `save11` | File/Save A | `PGM...` | `` | `ij.plugin.filter.Writer` | `pgm` | `JavaBridge` |
 | `save12` | File/Save A | `FITS...` | `` | `ij.plugin.filter.Writer` | `fits` | `JavaBridge` |
@@ -126,8 +130,8 @@ Generated from `original_imagej/ij/Menus.java` and `original_imagej/IJ_Props.txt
 | `selection08` | Edit/Selectio | `Interpolate` | `` | `ij.plugin.Selection` | `interpolate` | `JavaBridge` |
 | `selection09` | Edit/Selectio | `Convex Hull` | `` | `ij.plugin.Selection` | `hull` | `JavaBridge` |
 | `selection10` | Edit/Selectio | `Make Inverse` | `` | `ij.plugin.Selection` | `inverse` | `JavaBridge` |
-| `selection11` | Edit/Selectio | `Create Selection` | `` | `ij.plugin.Selection` | `from` | `JavaBridge` |
-| `selection12` | Edit/Selectio | `Create Mask` | `` | `ij.plugin.Selection` | `mask` | `JavaBridge` |
+| `selection11` | Edit/Selectio | `Create Selection` | `` | `ij.plugin.Selection` | `from` | `RustNative` |
+| `selection12` | Edit/Selectio | `Create Mask` | `` | `ij.plugin.Selection` | `mask` | `RustNative` |
 | `selection14` | Edit/Selectio | `Properties... ` | `y` | `ij.plugin.Selection` | `properties` | `JavaBridge` |
 | `selection15` | Edit/Selectio | `Scale... ` | `` | `ij.plugin.RoiScaler` | `` | `JavaBridge` |
 | `selection16` | Edit/Selectio | `Rotate...` | `` | `ij.plugin.Selection` | `rotate` | `JavaBridge` |
@@ -164,14 +168,14 @@ Generated from `original_imagej/ij/Menus.java` and `original_imagej/IJ_Props.txt
 | `adjust01` | Image/Adjust | `Brightness/Contrast...` | `C` | `ij.plugin.frame.ContrastAdjuster` | `` | `RustTier1` |
 | `adjust02` | Image/Adjust | `Window/Level...` | `` | `ij.plugin.frame.ContrastAdjuster` | `wl` | `JavaBridge` |
 | `adjust03` | Image/Adjust | `Color Balance...` | `` | `ij.plugin.frame.ContrastAdjuster` | `balance` | `JavaBridge` |
-| `adjust04` | Image/Adjust | `Threshold...` | `T` | `ij.plugin.frame.ThresholdAdjuster` | `` | `JavaBridge` |
+| `adjust04` | Image/Adjust | `Threshold...` | `T` | `ij.plugin.frame.ThresholdAdjuster` | `` | `RustNative` |
 | `adjust05` | Image/Adjust | `Color Threshold...` | `` | `ij.plugin.frame.ColorThresholder` | `` | `JavaBridge` |
-| `adjust06` | Image/Adjust | `Size...` | `` | `ij.plugin.Resizer` | `` | `JavaBridge` |
+| `adjust06` | Image/Adjust | `Size...` | `` | `ij.plugin.Resizer` | `` | `RustNative` |
 | `adjust07` | Image/Adjust | `Canvas Size...` | `` | `ij.plugin.CanvasResizer` | `` | `JavaBridge` |
 | `adjust08` | Image/Adjust | `Line Width... ` | `` | `ij.plugin.frame.LineWidthAdjuster` | `` | `JavaBridge` |
 | `adjust09` | Image/Adjust | `Coordinates...` | `` | `ij.plugin.Coordinates` | `` | `JavaBridge` |
-| `color01` | Image/Color | `Split Channels` | `` | `ij.plugin.ChannelSplitter` | `` | `JavaBridge` |
-| `color02` | Image/Color | `Merge Channels...` | `` | `ij.plugin.RGBStackMerge` | `` | `JavaBridge` |
+| `color01` | Image/Color | `Split Channels` | `` | `ij.plugin.ChannelSplitter` | `` | `RustNative` |
+| `color02` | Image/Color | `Merge Channels...` | `` | `ij.plugin.RGBStackMerge` | `` | `RustNative` |
 | `color03` | Image/Color | `Arrange Channels...` | `` | `ij.plugin.ChannelArranger` | `` | `JavaBridge` |
 | `color04` | Image/Color | `Invert LUTs` | `` | `ij.plugin.SimpleCommands` | `invert` | `JavaBridge` |
 | `color05` | Image/Color | `Channels Tool...` | `Z` | `ij.plugin.frame.Channels` | `` | `JavaBridge` |
@@ -181,17 +185,17 @@ Generated from `original_imagej/ij/Menus.java` and `original_imagej/IJ_Props.txt
 | `color10` | Image/Color | `Display LUTs` | `` | `ij.plugin.SimpleCommands` | `display` | `JavaBridge` |
 | `color11` | Image/Color | `Edit LUT...` | `` | `ij.plugin.LUT_Editor` | `` | `JavaBridge` |
 | `color12` | Image/Color | `Color Picker...` | `K` | `ij.plugin.frame.ColorPicker` | `` | `JavaBridge` |
-| `stacks01` | Image/Stack | `Add Slice` | `` | `ij.plugin.StackEditor` | `add` | `JavaBridge` |
-| `stacks02` | Image/Stack | `Delete Slice` | `` | `ij.plugin.StackEditor` | `delete` | `JavaBridge` |
+| `stacks01` | Image/Stack | `Add Slice` | `` | `ij.plugin.StackEditor` | `add` | `RustNative` |
+| `stacks02` | Image/Stack | `Delete Slice` | `` | `ij.plugin.StackEditor` | `delete` | `RustNative` |
 | `stacks03` | Image/Stack | `Next Slice ` | `>` | `ij.plugin.Animator` | `next` | `JavaBridge` |
 | `stacks04` | Image/Stack | `Previous Slice ` | `<` | `ij.plugin.Animator` | `previous` | `JavaBridge` |
 | `stacks05` | Image/Stack | `Set Slice...` | `` | `ij.plugin.Animator` | `set` | `JavaBridge` |
-| `stacks07` | Image/Stack | `Images to Stack` | `` | `ij.plugin.ImagesToStack` | `` | `JavaBridge` |
-| `stacks08` | Image/Stack | `Stack to Images` | `` | `ij.plugin.StackEditor` | `toimages` | `JavaBridge` |
+| `stacks07` | Image/Stack | `Images to Stack` | `` | `ij.plugin.ImagesToStack` | `` | `RustNative` |
+| `stacks08` | Image/Stack | `Stack to Images` | `` | `ij.plugin.StackEditor` | `toimages` | `RustNative` |
 | `stacks09` | Image/Stack | `Make Montage...` | `` | `ij.plugin.MontageMaker` | `` | `JavaBridge` |
 | `stacks10` | Image/Stack | `Reslice [/]...` | `` | `ij.plugin.Slicer` | `` | `JavaBridge` |
 | `stacks11` | Image/Stack | `Orthogonal Views` | `H` | `ij.plugin.Orthogonal_Views` | `` | `JavaBridge` |
-| `stacks12` | Image/Stack | `Z Project...` | `` | `ij.plugin.ZProjector` | `` | `JavaBridge` |
+| `stacks12` | Image/Stack | `Z Project...` | `` | `ij.plugin.ZProjector` | `` | `RustNative` |
 | `stacks13` | Image/Stack | `3D Project...` | `` | `ij.plugin.Projector` | `` | `JavaBridge` |
 | `stacks14` | Image/Stack | `Plot Z-axis Profile` | `` | `ij.plugin.ZAxisProfiler` | `` | `JavaBridge` |
 | `stacks15` | Image/Stack | `Measure Stack...` | `` | `ij.plugin.SimpleCommands` | `measure` | `JavaBridge` |
@@ -277,8 +281,8 @@ Generated from `original_imagej/ij/Menus.java` and `original_imagej/IJ_Props.txt
 | `shadows07` | Process/Shadow | `West` | `` | `ij.plugin.filter.Shadows` | `west` | `JavaBridge` |
 | `shadows08` | Process/Shadow | `Northwest` | `` | `ij.plugin.filter.Shadows` | `northwest` | `JavaBridge` |
 | `shadows10` | Process/Shadow | `Shadows Demo` | `` | `ij.plugin.filter.Shadows` | `demo` | `JavaBridge` |
-| `binary01` | Process/Binary | `Make Binary` | `` | `ij.plugin.Thresholder` | `` | `JavaBridge` |
-| `binary02` | Process/Binary | `Convert to Mask` | `` | `ij.plugin.Thresholder` | `mask` | `JavaBridge` |
+| `binary01` | Process/Binary | `Make Binary` | `` | `ij.plugin.Thresholder` | `` | `RustNative` |
+| `binary02` | Process/Binary | `Convert to Mask` | `` | `ij.plugin.Thresholder` | `mask` | `RustNative` |
 | `binary04` | Process/Binary | `Erode` | `` | `ij.plugin.filter.Binary` | `erode` | `JavaBridge` |
 | `binary05` | Process/Binary | `Dilate` | `` | `ij.plugin.filter.Binary` | `dilate` | `JavaBridge` |
 | `binary06` | Process/Binary | `Open` | `` | `ij.plugin.filter.Binary` | `open` | `JavaBridge` |
@@ -312,8 +316,8 @@ Generated from `original_imagej/ij/Menus.java` and `original_imagej/IJ_Props.txt
 | `math17` | Process/Math | `NaN Background` | `` | `ij.plugin.filter.ImageMath` | `nan` | `JavaBridge` |
 | `math18` | Process/Math | `Abs` | `` | `ij.plugin.filter.ImageMath` | `abs` | `JavaBridge` |
 | `math19` | Process/Math | `Macro...` | `` | `ij.plugin.filter.ImageMath` | `macro` | `JavaBridge` |
-| `fft01` | Process/FFT | `FFT` | `` | `ij.plugin.FFT` | `fft` | `JavaBridge` |
-| `fft02` | Process/FFT | `Inverse FFT` | `` | `ij.plugin.FFT` | `inverse` | `JavaBridge` |
+| `fft01` | Process/FFT | `FFT` | `` | `ij.plugin.FFT` | `fft` | `RustNative` |
+| `fft02` | Process/FFT | `Inverse FFT` | `` | `ij.plugin.FFT` | `inverse` | `RustNative` |
 | `fft03` | Process/FFT | `Redisplay Power Spectrum` | `` | `ij.plugin.FFT` | `redisplay` | `JavaBridge` |
 | `fft04` | Process/FFT | `FFT Options...` | `` | `ij.plugin.FFT` | `options` | `JavaBridge` |
 | `fft06` | Process/FFT | `Bandpass Filter...` | `` | `ij.plugin.filter.FFTFilter` | `` | `JavaBridge` |

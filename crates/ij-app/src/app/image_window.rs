@@ -576,9 +576,22 @@ impl ImageJApp {
         };
 
         if needs_upload {
-            let rgba = render_document(self.session.get_image(image_id).unwrap(), &mut view.composite_first);
+            let preview = self.dialogs.background.as_ref()
+                .filter(|d| d.source == image_id)
+                .and_then(|d| d.preview_pixels.as_ref())
+                .filter(|(revision, _, _)| *revision == current_revision);
+            let original;
+            let rgba = if let Some((_, _, pixels)) = preview {
+                pixels
+            } else {
+                original = render_document(
+                    self.session.get_image(image_id).unwrap(),
+                    &mut view.composite_first,
+                );
+                &original
+            };
             let color_image =
-                ColorImage::from_rgba_unmultiplied([doc_w as usize, doc_h as usize], &rgba);
+                ColorImage::from_rgba_unmultiplied([doc_w as usize, doc_h as usize], rgba);
 
             // Nearest-neighbor texture so pixels remain crisp squares when zoomed
             let texture = ui.ctx().load_texture(

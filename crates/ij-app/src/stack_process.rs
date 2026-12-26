@@ -59,6 +59,7 @@ pub enum StackOperation {
     Minimum { radius: f64 },
     Maximum { radius: f64 },
     Despeckle,
+    SubtractBackground(ij_core::BackgroundOptions),
     Math(ij_core::math::MathOperation),
     Binary(ij_core::binary_morphology::BinaryMorphology),
     ImageCalculator(ImageCalculatorOperation),
@@ -89,6 +90,7 @@ impl StackOperation {
             Self::Minimum { .. } => "Minimum",
             Self::Maximum { .. } => "Maximum",
             Self::Despeckle => "Despeckle",
+            Self::SubtractBackground(_) => "Subtract Background",
             Self::Math(operation) => operation.name(),
             Self::Binary(operation) => match operation {
                 ij_core::binary_morphology::BinaryMorphology::Erode => "Erode",
@@ -114,6 +116,7 @@ impl StackOperation {
             Self::Minimum { .. } => "Minimum filter",
             Self::Maximum { .. } => "Maximum filter",
             Self::Despeckle => "Despeckle",
+            Self::SubtractBackground(_) => "Subtract Background",
             Self::Math(operation) => operation.name(),
             Self::Binary(operation) => match operation {
                 ij_core::binary_morphology::BinaryMorphology::Erode => "Erode",
@@ -140,6 +143,7 @@ impl StackOperation {
                 | Self::Minimum { .. }
                 | Self::Maximum { .. }
                 | Self::Despeckle
+                | Self::SubtractBackground(_)
                 | Self::Math(_)
                 | Self::Binary(_)
                 | Self::ImageCalculator(_)
@@ -173,6 +177,7 @@ impl StackOperation {
             Self::Minimum { radius } => Command::Minimum { radius: *radius },
             Self::Maximum { radius } => Command::Maximum { radius: *radius },
             Self::Despeckle => Command::Despeckle,
+            Self::SubtractBackground(options) => Command::SubtractBackground { options: *options, whole_stack: false },
             Self::Math(operation) => Command::Math {
                 operation: *operation,
                 whole_stack: false,
@@ -203,6 +208,7 @@ impl StackOperation {
             Self::Minimum { radius } => Some(Command::MinimumStack { radius: *radius }),
             Self::Maximum { radius } => Some(Command::MaximumStack { radius: *radius }),
             Self::Despeckle => Some(Command::DespeckleStack),
+            Self::SubtractBackground(options) => Some(Command::SubtractBackground { options: *options, whole_stack: true }),
             Self::Math(operation) => Some(Command::Math {
                 operation: *operation,
                 whole_stack: true,
@@ -234,6 +240,7 @@ impl StackOperation {
             Self::Minimum { radius } => format!("Minimum filter (radius={radius}) applied"),
             Self::Maximum { radius } => format!("Maximum filter (radius={radius}) applied"),
             Self::Despeckle => "Despeckle applied".to_string(),
+            Self::SubtractBackground(_) => "Subtract Background applied".into(),
             Self::Math(operation) => format!("{} applied", operation.name()),
             Self::Binary(operation) => {
                 let name = match operation {

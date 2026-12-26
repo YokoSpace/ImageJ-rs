@@ -239,6 +239,7 @@ impl ImageJApp {
         self.render_sequence(ctx);
         self.render_transform_dialogs(ctx);
         self.render_maxima_dialog(ctx);
+        self.render_background_dialog(ctx);
         self.render_enhance_dialog(ctx);
         self.render_stack_axis_dialog(ctx);
         self.render_zproject_dialog(ctx);

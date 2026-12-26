@@ -5,6 +5,7 @@
 pub enum ExecutionTier {
     RustTier1,
     JavaBridge,
+    RustNative,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -431,7 +432,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.filter.MaximumFinder",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "menus_47",
@@ -440,7 +441,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.ContrastEnhancer",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "menus_48",
@@ -458,7 +459,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.filter.BackgroundSubtracter",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "menus_50",
@@ -539,7 +540,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.filter.Calibrator",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "menus_59",
@@ -737,7 +738,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.FolderOpener",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "import02",
@@ -746,7 +747,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.Raw",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "import03",
@@ -764,7 +765,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.TextReader",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "import05",
@@ -854,7 +855,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
         java_arg: "gif",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "save03",
@@ -872,7 +873,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
         java_arg: "text",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "save05",
@@ -890,7 +891,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
         java_arg: "raw",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "save07",
@@ -899,7 +900,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.StackWriter",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "save08",
@@ -917,7 +918,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
         java_arg: "bmp",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "save10",
@@ -1088,7 +1089,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.Selection",
         java_arg: "from",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "selection12",
@@ -1097,7 +1098,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.Selection",
         java_arg: "mask",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "selection14",
@@ -1430,7 +1431,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "T",
         java_class: "ij.plugin.frame.ThresholdAdjuster",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "adjust05",
@@ -1448,7 +1449,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.Resizer",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "adjust07",
@@ -1484,7 +1485,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.ChannelSplitter",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "color02",
@@ -1493,7 +1494,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.RGBStackMerge",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "color03",
@@ -1583,7 +1584,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.StackEditor",
         java_arg: "add",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "stacks02",
@@ -1592,7 +1593,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.StackEditor",
         java_arg: "delete",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "stacks03",
@@ -1628,7 +1629,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.ImagesToStack",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "stacks08",
@@ -1637,7 +1638,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.StackEditor",
         java_arg: "toimages",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "stacks09",
@@ -1673,7 +1674,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.ZProjector",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "stacks13",
@@ -2447,7 +2448,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.Thresholder",
         java_arg: "",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "binary02",
@@ -2456,7 +2457,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.Thresholder",
         java_arg: "mask",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "binary04",
@@ -2762,7 +2763,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.FFT",
         java_arg: "fft",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "fft02",
@@ -2771,7 +2772,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
         shortcut: "",
         java_class: "ij.plugin.FFT",
         java_arg: "inverse",
-        tier: ExecutionTier::JavaBridge,
+        tier: ExecutionTier::RustNative,
     },
     CommandSpec {
         prop_key: "fft03",

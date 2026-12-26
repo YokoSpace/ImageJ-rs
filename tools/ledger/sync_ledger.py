@@ -46,6 +46,38 @@ RUST_SLICE_1_COMMANDS = {
 }
 
 
+# Exact labels guard against renumbering in Menus.java and preserve trailing spaces.
+RUST_NATIVE_COMMANDS = {
+    "menus_46": "Find Maxima...",
+    "menus_47": "Enhance Contrast...",
+    "menus_49": "Subtract Background...",
+    "menus_58": "Calibrate...",
+    "import01": "Image Sequence...",
+    "import02": "Raw...",
+    "import04": "Text Image... ",
+    "save02": "Gif...",
+    "save04": "Text Image...",
+    "save06": "Raw Data...",
+    "save07": "Image Sequence... ",
+    "save09": "BMP...",
+    "selection11": "Create Selection",
+    "selection12": "Create Mask",
+    "adjust04": "Threshold...",
+    "adjust06": "Size...",
+    "color01": "Split Channels",
+    "color02": "Merge Channels...",
+    "stacks01": "Add Slice",
+    "stacks02": "Delete Slice",
+    "stacks07": "Images to Stack",
+    "stacks08": "Stack to Images",
+    "stacks12": "Z Project...",
+    "binary01": "Make Binary",
+    "binary02": "Convert to Mask",
+    "fft01": "FFT",
+    "fft02": "Inverse FFT",
+}
+
+
 def classify_target(target: str):
     target_unescaped = target.replace('\\"', '"').strip()
     cm = CLASS_ARG_RE.match(target_unescaped)
@@ -148,6 +180,7 @@ def parse_props(text: str, seen_labels: set):
 
 def render_markdown(entries):
     tier1_count = sum(1 for e in entries if e["tier"] == "RustTier1")
+    native_count = sum(e["tier"] == "RustNative" for e in entries)
     bridge_count = sum(1 for e in entries if e["tier"] == "JavaBridge")
     lines = [
         "# ImageJ 1.54u command ledger",
@@ -156,7 +189,11 @@ def render_markdown(entries):
         "",
         f"- Total registered menu commands: **{len(entries)}**",
         f"- Rust Vertical Slice 1 target (`RustTier1`): **{tier1_count}**",
-        f"- Delegated to Java compatibility session (`JavaBridge`): **{bridge_count}**",
+        f"- Additional commands with verified native support (`RustNative`): **{native_count}**",
+        f"- Remaining Java reference entries (`JavaBridge`): **{bridge_count}**",
+        "",
+        "Native support covers tested workflows only. `JavaBridge` records the reference registration",
+        "and does not guarantee execution or rule out partial Rust support. See the [README](../README.md) for limits.",
         "",
         "| Key | Menu section | Command label | Shortcut | Java class | Arg | Target tier |",
         "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
@@ -184,6 +221,7 @@ def render_rust(entries):
         "pub enum ExecutionTier {",
         "    RustTier1,",
         "    JavaBridge,",
+        "    RustNative,",
         "}",
         "",
         "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
@@ -221,6 +259,12 @@ def main():
     menus_entries, seen_labels = parse_menus_java(menus_text)
     props_entries = parse_props(props_text, seen_labels)
     entries = menus_entries + props_entries
+    native = {e["key"]: e for e in entries if e["key"] in RUST_NATIVE_COMMANDS}
+    if {key: e["label"] for key, e in native.items()} != RUST_NATIVE_COMMANDS:
+        raise ValueError("Native command keys or labels changed in the Java reference")
+    for entry in native.values():
+        if entry["tier"] != "RustTier1":
+            entry["tier"] = "RustNative"
     md_out = render_markdown(entries)
     rs_out = render_rust(entries)
 

@@ -78,6 +78,7 @@ pub enum AppAction {
     Fft,
     InverseFft,
     FindEdges,
+    SubtractBackground,
     FindMaxima,
     EnhanceContrast,
     GaussianBlur,
@@ -364,6 +365,7 @@ const PROCESS_MENU: &[MenuNode] = &[
     // the separator (the unwired Batch submenu sits in between).
     SEPARATOR,
     item("Image Calculator...", None, AppAction::ImageCalculator),
+    item("Subtract Background...", None, AppAction::SubtractBackground),
 ];
 
 const ANALYZE_TOOLS: &[MenuNode] = &[
@@ -970,6 +972,7 @@ impl ImageJApp {
             Sharpen => {
                 let _ = self.sharpen_active();
             }
+            SubtractBackground => self.open_background_dialog(),
             FindMaxima => self.open_maxima_dialog(),
             EnhanceContrast => self.open_enhance_dialog(),
             Fft | InverseFft => {

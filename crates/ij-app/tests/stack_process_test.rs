@@ -50,6 +50,10 @@ fn all_stack_operations() -> Vec<StackOperation> {
         StackOperation::Minimum { radius: 2.0 },
         StackOperation::Maximum { radius: 2.0 },
         StackOperation::Despeckle,
+        StackOperation::SubtractBackground(ij_core::BackgroundOptions {
+            radius: 2.,
+            ..Default::default()
+        }),
     ]
 }
 
@@ -67,6 +71,12 @@ fn invoke(app: &mut ImageJApp, operation: &StackOperation) -> Result<(), Session
         StackOperation::Minimum { radius } => app.minimum_active(*radius),
         StackOperation::Maximum { radius } => app.maximum_active(*radius),
         StackOperation::Despeckle => app.despeckle_active(),
+        StackOperation::SubtractBackground(options) => {
+            app.perform(ij_app::action::AppAction::SubtractBackground, &Context::default());
+            app.dialogs.background.as_mut().unwrap().options = *options;
+            app.resolve_background_dialog(true);
+            Ok(())
+        }
         StackOperation::Math(operation) => app.math_active(*operation),
         StackOperation::Binary(ij_core::binary_morphology::BinaryMorphology::Erode) => {
             app.binary_erode_active()
