@@ -242,6 +242,9 @@ pub enum Command {
         min: f64,
         max: f64,
     },
+    EnhanceContrast {
+        options: ij_core::enhance::EnhanceOptions,
+    },
     AutoDisplayRange {
         min: f64,
         max: f64,
@@ -1615,6 +1618,24 @@ impl Session {
             Command::InvertLuts => {
                 self.active_doc_mut()?.invert_luts()?;
                 self.macro_recorder.push("run(\"Invert LUTs\");".into());
+                Ok(CommandOutcome::Updated)
+            }
+            Command::EnhanceContrast { options } => {
+                let options = options.for_image(self.active_doc()?);
+                self.active_doc_mut()?.enhance_contrast(options)?;
+                let mut args = format!("saturated={}", format_scale_number(options.saturated));
+                for (enabled, key) in [
+                    (options.normalize, "normalize"),
+                    (options.update, "update"),
+                    (options.process_all, "process_all"),
+                    (options.use_stack_histogram, "use"),
+                ] {
+                    if enabled {
+                        args.push(' ');
+                        args.push_str(key);
+                    }
+                }
+                self.macro_recorder.push(format!(r#"run("Enhance Contrast...", "{args}");"#));
                 Ok(CommandOutcome::Updated)
             }
             Command::AutoDisplayRange { min, max } => {

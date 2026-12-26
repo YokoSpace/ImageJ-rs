@@ -308,6 +308,8 @@ pub struct DialogState {
     pub new_image_defaults: NewImageDefaults,
     pub math: Option<MathDialog>,
     pub math_defaults: MathDefaults,
+    pub enhance: Option<(ImageId, ij_core::enhance::EnhanceOptions)>,
+    pub enhance_defaults: ij_core::enhance::EnhanceOptions,
     pub stack_axis: Option<StackAxisDialog>,
     pub zproject: ZProjectDialog,
     /// ZProjector persists the chosen method via `Prefs.set(METHOD_KEY, ...)`
@@ -379,6 +381,8 @@ impl DialogState {
             new_image_defaults: NewImageDefaults::default(),
             math: None,
             math_defaults: MathDefaults::default(),
+            enhance: None,
+            enhance_defaults: Default::default(),
             stack_axis: None,
             zproject: ZProjectDialog::default(),
             zproject_method: 0,

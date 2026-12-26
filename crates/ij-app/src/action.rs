@@ -68,6 +68,7 @@ pub enum AppAction {
     Smooth,
     Sharpen,
     FindEdges,
+    EnhanceContrast,
     GaussianBlur,
     Median,
     Minimum,
@@ -317,6 +318,7 @@ const PROCESS_MENU: &[MenuNode] = &[
     item("Smooth", None, AppAction::Smooth),
     item("Sharpen", None, AppAction::Sharpen),
     item("Find Edges", None, AppAction::FindEdges),
+    item("Enhance Contrast...", None, AppAction::EnhanceContrast),
     SEPARATOR,
     submenu("Filters", PROCESS_FILTERS),
     submenu("Noise", PROCESS_NOISE),
@@ -894,6 +896,7 @@ impl ImageJApp {
             Sharpen => {
                 let _ = self.sharpen_active();
             }
+            EnhanceContrast => self.open_enhance_dialog(),
             FindEdges => {
                 let _ = self.find_edges_active();
             }

@@ -43,6 +43,7 @@ mod new_image_dialog;
 mod plugin_ops;
 mod plugins_ui;
 mod shortcuts;
+mod enhance_dialog;
 mod stack_axis_dialog;
 mod stack_convert_dialog;
 mod zproject_dialog;

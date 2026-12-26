@@ -30005,3 +30005,321 @@ fn density_tiff_statistics_and_signed_sum() {
         }
     }
 }
+
+fn check_enhance_contrast(
+    source: &ImageDocument,
+    roi: &str,
+    args: &str,
+    options: ij_core::enhance::EnhanceOptions,
+) {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("output.tif");
+    let java = bridge
+        .run_macro_on_image(
+            source,
+            &format!(
+                r#"setSlice({});{roi}
+        setOption("Changes",false);
+        run("Enhance Contrast...", "{args}");
+        print("DIRTY="+is("changes"));
+        getMinAndMax(m,x); print("RANGE="+d2s(m,9)+","+d2s(x,9));
+        saveAs("Tiff","{}");"#,
+                source.current_slice,
+                path.display()
+            ),
+        )
+        .unwrap();
+    let mut session = Session::new();
+    let id = session.insert_doc(source.clone());
+    session
+        .dispatch(Command::EnhanceContrast { options })
+        .unwrap();
+    let out = session.active_doc().unwrap();
+    let context = format!("{} {roi} {args}", source.title);
+    let expected = load_tiff(&path).unwrap();
+    assert_eq!(out.slices.len(), expected.slices.len());
+    for (a, b) in out.slices.iter().zip(&expected.slices) {
+        assert_plane_matches_oracle_nan_aware(a, b, &context);
+    }
+    let (lo, hi) = parse_minmax(oracle_line(&java.stdout, "RANGE=").trim_start_matches("RANGE="));
+    assert!(
+        (out.display_range.min - lo).abs() < 1e-7 && (out.display_range.max - hi).abs() < 1e-7,
+        "{context} Java {lo},{hi} Rust {:?}",
+        out.display_range
+    );
+    assert_eq!(out.roi, source.roi);
+    assert_eq!(
+        oracle_line(&java.stdout, "DIRTY="),
+        format!("DIRTY={}", session.is_dirty(id) as u8)
+    );
+    assert_eq!(
+        session.macro_recorder,
+        [format!(r#"run("Enhance Contrast...", "{args}");"#)]
+    );
+    assert_eq!(out.snapshot.is_some(), source.stack_size() == 1);
+}
+
+fn enhance_fixture(kind: u32, stack: bool) -> ImageDocument {
+    let values = [0u32, 10, 10, 20, 30, 40, 50, 255];
+    let planes = (0..if stack { 2 } else { 1 })
+        .map(|s| {
+            let v = values
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| if s == 0 { v } else { 70 + i as u32 * 10 });
+            match kind {
+                8 => PixelPlane::Gray8(v.map(|x| x as u8).collect()),
+                16 => PixelPlane::Gray16(v.map(|x| (x * 211 + 3) as u16).collect()),
+                32 => PixelPlane::Gray32(v.map(|x| x as f32 * 0.25 - 4.).collect()),
+                _ => PixelPlane::ColorRgb(
+                    v.map(|x| 0xff000000 | (x << 16) | ((x + 10).min(255) << 8) | (x / 2))
+                        .collect(),
+                ),
+            }
+        })
+        .collect();
+    ImageDocument::new_stack(format!("type-{kind}"), 8, 1, planes).unwrap()
+}
+
+#[test]
+fn parity_enhance_contrast_stretch_and_normalize() {
+    use ij_core::enhance::EnhanceOptions;
+    for kind in [8, 16, 32, 24] {
+        let mut doc = enhance_fixture(kind, false);
+        let base = EnhanceOptions {
+            saturated: 25.,
+            ..Default::default()
+        };
+        check_enhance_contrast(&doc, "", "saturated=25", base);
+        let normalize = kind != 24;
+        let args = if normalize {
+            "saturated=0 normalize"
+        } else {
+            "saturated=0"
+        };
+        let opts = EnhanceOptions {
+            saturated: 0.,
+            normalize,
+            ..base
+        };
+        doc.set_rect_roi(2, 0, 5, 1).unwrap();
+        for update in [false, true] {
+            let args = format!("{args}{}", if update { " update" } else { "" });
+            check_enhance_contrast(
+                &doc,
+                "makeRectangle(2,0,5,1);",
+                &args,
+                EnhanceOptions { update, ..opts },
+            );
+        }
+        let mut stack = enhance_fixture(kind, true);
+        stack.set_slice(2).unwrap();
+        check_enhance_contrast(
+            &stack,
+            "",
+            "saturated=0 use",
+            EnhanceOptions {
+                saturated: 0.,
+                use_stack_histogram: true,
+                ..Default::default()
+            },
+        );
+        for use_stack_histogram in [false, true] {
+            let args = format!(
+                "saturated=0 process_all{}",
+                if use_stack_histogram { " use" } else { "" }
+            );
+            check_enhance_contrast(
+                &stack,
+                "",
+                &args,
+                EnhanceOptions {
+                    saturated: 0.,
+                    process_all: true,
+                    use_stack_histogram,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn image_sequence_folder_and_export_parity() {
+    use ij_io::ImageFileFormat;
+    use ij_io::sequence::*;
+    let input = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    for (name, value) in [
+        ("img10", 10),
+        ("img2", 2),
+        ("img1", 1),
+        ("aaa", 0),
+        ("img3", 3),
+    ] {
+        let image =
+            ImageDocument::new_stack(name, 2, 2, vec![PixelPlane::Gray8(vec![value; 4])]).unwrap();
+        save_tiff(input.path().join(format!("{name}.tif")), &image).unwrap();
+    }
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let java = bridge.eval_macro(&format!(r#"
+        File.openSequence("{}/","filter=img start=2 step=2 count=2");
+        for(i=1;i<=nSlices;i++) {{ setSlice(i); print("S="+getMetadata("Label")+"="+getPixel(0,0)); }}
+    "#,input.path().display())).unwrap();
+    let doc = open_sequence(
+        input.path(),
+        &Selection {
+            filter: "img",
+            start: 2,
+            step: 2,
+            count: 2,
+        },
+        |_, _| true,
+    )
+    .unwrap();
+    let actual: Vec<_> = doc
+        .slices
+        .iter()
+        .zip(&doc.slice_labels)
+        .map(|(plane, label)| {
+            let PixelPlane::Gray8(p) = plane else {
+                panic!()
+            };
+            format!("S={}={}", label.as_ref().unwrap(), p[0])
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        java.stdout
+            .lines()
+            .filter(|s| s.starts_with("S="))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(actual.len(), 2);
+    for (format, ext) in [
+        (ImageFileFormat::Tiff, "tif"),
+        (ImageFileFormat::Png, "png"),
+        (ImageFileFormat::Jpeg, "jpeg"),
+    ] {
+        let opts = Export {
+            format,
+            name: Some("x.y"),
+            start: 7,
+            digits: 3,
+        };
+        let last = output.path().join(format!("x.y008.{ext}"));
+        std::fs::write(&last, b"keep").unwrap();
+        assert!(save_sequence(output.path(), &doc, &opts, false, |_, _| true).is_err());
+        assert!(save_sequence(output.path(), &doc, &opts, true, |i, _| i < 1).is_err());
+        assert_eq!(std::fs::read(&last).unwrap(), b"keep");
+        assert!(!output.path().join(format!("x.y007.{ext}")).exists());
+        save_sequence(output.path(), &doc, &opts, true, |_, _| true).unwrap();
+        let result = bridge
+            .eval_macro(&format!(
+                r#"open("{}");print("P="+getPixel(0,0));"#,
+                last.display()
+            ))
+            .unwrap();
+        assert!(result.stdout.contains("P=10"), "{:?}", result.stdout);
+    }
+}
+
+#[test]
+fn parity_enhance_contrast_constants_mask_and_undo() {
+    use ij_core::enhance::EnhanceOptions;
+    let options = EnhanceOptions {
+        normalize: true,
+        ..Default::default()
+    };
+    for plane in [
+        PixelPlane::Gray8(vec![17; 16]),
+        PixelPlane::Gray16(vec![2000; 16]),
+        PixelPlane::Gray32(vec![7.5; 16]),
+    ] {
+        let doc = ImageDocument::new("constant", 4, 4, plane).unwrap();
+        check_enhance_contrast(&doc, "", "saturated=0.35 normalize", options);
+    }
+    let mut doc = ImageDocument::new("mask", 6, 4, PixelPlane::Gray8((1..=24).collect())).unwrap();
+    doc.set_oval_roi(1, 0, 4, 4).unwrap();
+    check_enhance_contrast(
+        &doc,
+        "makeOval(1,0,4,4);",
+        "saturated=0.35 normalize",
+        options,
+    );
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let java = bridge.run_macro_on_image(&doc, r#"setOption("SupportMacroUndo",true);
+        run("Enhance Contrast...", "saturated=0.35 normalize");
+        run("Undo");print("UNDO="+getPixel(3,2));"#).unwrap();
+    let mut session = Session::new();
+    let id = session.insert_doc(doc.clone());
+    session.set_dirty(id, true);
+    session
+        .dispatch(Command::EnhanceContrast { options })
+        .unwrap();
+    assert!(session.is_dirty(id));
+    session.dispatch(Command::Undo).unwrap();
+    let out = session.active_doc().unwrap();
+    assert_eq!(
+        oracle_line(&java.stdout, "UNDO="),
+        format!("UNDO={}", out.plane().sample_f64(15))
+    );
+    assert_eq!(out.slices, doc.slices);
+    assert_eq!(out.display_range, doc.display_range);
+}
+
+#[test]
+fn image_sequence_mismatch_and_limits() {
+    use ij_io::sequence::*;
+    let input = tempfile::tempdir().unwrap();
+    for (i, p) in [
+        PixelPlane::Gray16(vec![0; 4]),
+        PixelPlane::Gray8(vec![7; 4]),
+        PixelPlane::Gray8(vec![3; 6]),
+        PixelPlane::Gray8(vec![9; 4]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let image = ImageDocument::new("source", p.len() as u32 / 2, 2, p).unwrap();
+        save_tiff(input.path().join(format!("img{i}.tif")), &image).unwrap();
+    }
+    let java=JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap().eval_macro(&format!(r#"File.openSequence("{}/","start=2 count=2"); print("D="+bitDepth()+","+nSlices); setSlice(2); print("V="+getPixel(0,0));"#,input.path().display())).unwrap();
+    let selection = Selection {
+        start: 2,
+        count: 2,
+        ..Default::default()
+    };
+    let mut doc = open_sequence(input.path(), &selection, |_, _| true).unwrap();
+    assert!(
+        java.stdout.contains(&format!(
+            "D={},{}",
+            doc.plane().bit_depth(),
+            doc.slices.len()
+        )),
+        "{}",
+        java.stdout
+    );
+    assert!(java.stdout.contains("V=9"));
+    assert_eq!(doc.slices[1], PixelPlane::Gray16(vec![9; 4]));
+    doc.title = "a.b.tif".into();
+    let mut opts = Export {
+        format: ij_io::ImageFileFormat::Tiff,
+        name: None,
+        start: 9,
+        digits: 1,
+    };
+    // StackWriter.java:53-57,262-263 removes only the last extension and keeps trailing digits.
+    assert_eq!(
+        destinations(input.path(), &doc, &opts).unwrap(),
+        [input.path().join("a.b9.tif"), input.path().join("a.b0.tif")]
+    );
+    opts.start = usize::MAX;
+    assert!(destinations(input.path(), &doc, &opts).is_err());
+    assert!(open_sequence(input.path(), &selection, |i, _| i == 0).is_err());
+    let bad = input.path().join("img2.tif");
+    std::fs::write(&bad, b"broken").unwrap();
+    assert!(open_sequence(input.path(), &selection, |_, _| true).is_err());
+    assert_eq!(std::fs::read(bad).unwrap(), b"broken");
+}
