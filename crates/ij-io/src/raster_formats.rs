@@ -1,4 +1,6 @@
-use super::{load_tiff, write_atomic, IoError};
+mod gif_io;
+pub use gif_io::{load_gif, save_gif};
+use super::{IoError, load_tiff, write_atomic};
 use ij_core::{ImageDocument, PixelPlane};
 use image::{DynamicImage, ImageBuffer, ImageFormat, Luma, Rgb};
 use std::fs;
@@ -12,6 +14,8 @@ pub enum ImageFileFormat {
     Tiff,
     Png,
     Jpeg,
+    Bmp,
+    Gif,
 }
 
 pub fn detect_image_format(path: impl AsRef<Path>) -> Result<ImageFileFormat, IoError> {
@@ -24,6 +28,10 @@ pub fn detect_image_format(path: impl AsRef<Path>) -> Result<ImageFileFormat, Io
         Ok(ImageFileFormat::Png)
     } else if header.starts_with(&[0xff, 0xd8, 0xff]) {
         Ok(ImageFileFormat::Jpeg)
+    } else if header.starts_with(b"BM") {
+        Ok(ImageFileFormat::Bmp)
+    } else if header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a") {
+        Ok(ImageFileFormat::Gif)
     } else {
         Err(IoError::InvalidImage(format!(
             "unrecognized image header in {}",
@@ -38,6 +46,8 @@ pub fn load_image(path: impl AsRef<Path>) -> Result<ImageDocument, IoError> {
         ImageFileFormat::Tiff => return load_tiff(path),
         ImageFileFormat::Png => ImageFormat::Png,
         ImageFileFormat::Jpeg => ImageFormat::Jpeg,
+        ImageFileFormat::Bmp => return load_bmp(path),
+        ImageFileFormat::Gif => return load_gif(path),
     };
     let bytes = fs::read(path)?;
     let image = image::load_from_memory_with_format(&bytes, format)?;
@@ -192,7 +202,10 @@ fn display_gray8(doc: &ImageDocument, plane: &PixelPlane) -> Result<Vec<u8>, IoE
     }
 }
 
-fn grayscale_display_rgb(doc: &ImageDocument, plane: &PixelPlane) -> Result<Option<Vec<u8>>, IoError> {
+fn grayscale_display_rgb(
+    doc: &ImageDocument,
+    plane: &PixelPlane,
+) -> Result<Option<Vec<u8>>, IoError> {
     let Some(lut) = doc.display_lut.as_ref().filter(|lut| !lut.is_default()) else {
         return Ok(None);
     };
@@ -271,6 +284,74 @@ pub fn save_jpeg(path: impl AsRef<Path>, doc: &ImageDocument, quality: u8) -> Re
     let mut bytes = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.clamp(1, 100))
         .encode_image(&image)?;
+    write_atomic(path.as_ref(), &bytes)?;
+    Ok(())
+}
+
+fn load_bmp(path: &Path) -> Result<ImageDocument, IoError> {
+    use image::ImageDecoder;
+    let mut decoder =
+        image::codecs::bmp::BmpDecoder::new(std::io::BufReader::new(fs::File::open(path)?))?;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > MAX_RASTER_BYTES as u64 / 4 {
+        return Err(IoError::InvalidImage("excessive BMP dimensions".into()));
+    }
+    let plane = if let Some(colors) = decoder.get_palette() {
+        let mut lut = ij_core::Lut256::default();
+        for (i, &[r, g, b]) in colors.iter().enumerate() {
+            lut.r[i] = r;
+            lut.g[i] = g;
+            lut.b[i] = b;
+        }
+        decoder.set_indexed_color(true);
+        let mut pixels = vec![0; decoder.total_bytes() as usize];
+        decoder.read_image(&mut pixels)?;
+        if lut == ij_core::Lut256::default() {
+            PixelPlane::Gray8(pixels)
+        } else {
+            PixelPlane::Color256 {
+                pixels,
+                lut: Box::new(lut),
+            }
+        }
+    } else {
+        let rgb = DynamicImage::from_decoder(decoder)?.into_rgb8();
+        PixelPlane::ColorRgb(rgb_bytes_to_pixels(&rgb))
+    };
+    Ok(ImageDocument::new(
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        w,
+        h,
+        plane,
+    )?)
+}
+
+pub fn save_bmp(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoError> {
+    use image::ExtendedColorType::{L8, Rgb8};
+    let mut bytes = Vec::new();
+    let mut encoder = image::codecs::bmp::BmpEncoder::new(&mut bytes);
+    let plane = current_plane(doc)?;
+    let (w, h) = (doc.width, doc.height);
+    match plane {
+        PixelPlane::ColorRgb(_) => encoder.encode(&rgb_from_plane(plane)?, w, h, Rgb8)?,
+        _ => {
+            let (indices, lut) = match plane {
+                PixelPlane::Color256 { pixels, lut } => (pixels.clone(), Some(lut.as_ref())),
+                _ => (display_gray8(doc, plane)?, doc.display_lut.as_ref()),
+            };
+            let palette = lut.map(|l| {
+                l.r.iter()
+                    .zip(&l.g)
+                    .zip(&l.b)
+                    .map(|((&r, &g), &b)| [r, g, b])
+                    .collect::<Vec<_>>()
+            });
+            if palette.as_ref().is_some_and(|p| p.len() != 256) {
+                return Err(IoError::InvalidImage("invalid BMP palette".into()));
+            }
+            encoder.encode_with_palette(&indices, w, h, L8, palette.as_deref())?;
+        }
+    }
     write_atomic(path.as_ref(), &bytes)?;
     Ok(())
 }

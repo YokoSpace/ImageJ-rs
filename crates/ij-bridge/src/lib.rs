@@ -219,6 +219,52 @@ impl JavaOracleBridge {
         })
     }
 
+    /// Executes trusted ImageJ code with the caller's filesystem permissions.
+    /// Returns the active image via TIFF only after successful execution.
+    pub fn run_trusted_macro(
+        &self,
+        doc: &ImageDocument,
+        source: &str,
+        cancel: &plugin::CancellationToken,
+    ) -> Result<OracleRunOutput, BridgeError> {
+        let dir = tempfile::tempdir()?;
+        save_tiff(dir.path().join("input.tif"), doc)?;
+        std::fs::write(dir.path().join("source.ijm"), source)?;
+        let mut cmd = Command::new(&self.runner_script);
+        cmd.arg("--trusted-image").arg(dir.path()).arg(&doc.title);
+        let plugin::HostProcessOutput {
+            status,
+            stdout,
+            stderr,
+        } = plugin::run_host_process(&mut cmd, self.timeout, Some(cancel))?;
+        if !status.success() {
+            if stderr.contains("[oracle-macro-aborted]") {
+                return Err(BridgeError::MacroAborted {
+                    message: stderr.trim().into(),
+                    stdout,
+                    stderr,
+                });
+            }
+            return Err(BridgeError::ProcessFailed {
+                status: status.code().unwrap_or(-1),
+                stderr,
+            });
+        }
+        let path = dir.path().join("output.tif");
+        if !path.is_file() {
+            return Err(BridgeError::MissingExpectedOutput {
+                path,
+                stdout,
+                stderr,
+            });
+        }
+        Ok(OracleRunOutput {
+            stdout,
+            stderr,
+            output_image: Some(load_tiff(path)?),
+        })
+    }
+
     pub fn run_macro_on_image(
         &self,
         doc: &ImageDocument,
@@ -278,8 +324,8 @@ pub use plugin_discovery::{
 mod tests {
     use super::*;
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc, Barrier,
+        atomic::{AtomicUsize, Ordering},
     };
 
     #[cfg(unix)]
@@ -340,9 +386,9 @@ exit 0
             std::fs::read_dir(&state)
                 .unwrap()
                 .filter(|entry| {
-                    entry
-                        .as_ref()
-                        .is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with("start-"))
+                    entry.as_ref().is_ok_and(|entry| {
+                        entry.file_name().to_string_lossy().starts_with("start-")
+                    })
                 })
                 .count()
         };

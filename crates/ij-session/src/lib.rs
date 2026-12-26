@@ -11,7 +11,7 @@ use ij_core::{
     AnalyzedParticle, AngleRoi, ParticleAnalysisOptions, PointRoi, Roi, StackBinaryOptions,
     ThresholdLevels,
 };
-use ij_io::{ImageFileFormat, IoError, detect_image_format, load_image, save_jpeg, save_png, save_tiff};
+use ij_io::{ImageFileFormat, IoError, detect_image_format, load_image, save_bmp, save_gif, save_jpeg, save_png, save_tiff};
 use ij_plugin_api::{PluginContext, RustImagePlugin};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,6 +160,8 @@ const PLUGIN_NO_UNDO_RESET: i32 = 524_288;
 
 #[derive(Debug, Error)]
 pub enum SessionError {
+    #[error("Frequency domain image required")]
+    MissingFht,
     #[error("core error: {0}")]
     Core(#[from] CoreError),
     #[error("I/O error: {0}")]
@@ -232,6 +234,12 @@ pub enum Command {
         path: PathBuf,
     },
     SaveJpeg {
+        path: PathBuf,
+    },
+    SaveGif {
+        path: PathBuf,
+    },
+    SaveBmp {
         path: PathBuf,
     },
     SetDisplayRange {
@@ -543,6 +551,8 @@ pub enum Command {
     ConvertToRgb,
     Smooth,
     Sharpen,
+    Fft,
+    InverseFft,
     FindEdges,
     GaussianBlur {
         sigma: f64,
@@ -911,6 +921,8 @@ enum RasterSaveFormat {
     Tiff,
     Png,
     Jpeg,
+    Gif,
+    Bmp,
 }
 
 impl RasterSaveFormat {
@@ -919,6 +931,8 @@ impl RasterSaveFormat {
             Self::Tiff => "Tiff",
             Self::Png => "PNG",
             Self::Jpeg => "Jpeg",
+            Self::Gif => "Gif",
+            Self::Bmp => "BMP",
         }
     }
 }
@@ -927,6 +941,7 @@ impl RasterSaveFormat {
 pub struct Session {
     next_id: u32,
     images: BTreeMap<ImageId, ImageDocument>,
+    transforms: BTreeMap<ImageId, ij_core::fft::Fht>,
     active_image: Option<ImageId>,
     pub results: ResultsTable,
     pub macro_recorder: Vec<String>,
@@ -1575,6 +1590,16 @@ impl Session {
             Command::SaveJpeg { path } => {
                 let id = self.active_image.ok_or(SessionError::NoActiveImage)?;
                 self.save_image_as(id, &path, RasterSaveFormat::Jpeg)?;
+                Ok(CommandOutcome::Saved(path))
+            }
+            Command::SaveGif { path } => {
+                let id = self.active_image.ok_or(SessionError::NoActiveImage)?;
+                self.save_image_as(id, &path, RasterSaveFormat::Gif)?;
+                Ok(CommandOutcome::Saved(path))
+            }
+            Command::SaveBmp { path } => {
+                let id = self.active_image.ok_or(SessionError::NoActiveImage)?;
+                self.save_image_as(id, &path, RasterSaveFormat::Bmp)?;
                 Ok(CommandOutcome::Saved(path))
             }
             Command::SetDisplayRange { min, max } => {
@@ -2630,6 +2655,27 @@ impl Session {
                 self.mark_active_dirty();
                 Ok(CommandOutcome::Updated)
             }
+            Command::Fft | Command::InverseFft => {
+                let id = self.active_image_id().ok_or(SessionError::NoActiveImage)?;
+                let doc = self.active_doc()?;
+                let output = if let Some(fht) = self.transforms.get(&id) {
+                    let inverse = fht.inverse_menu(doc)?;
+                    self.active_doc_mut()?.clear_roi();
+                    self.insert_doc(inverse)
+                } else if matches!(cmd, Command::InverseFft) {
+                    return Err(SessionError::MissingFht);
+                } else {
+                    let fht = ij_core::fft::Fht::forward(doc)?;
+                    let mut spectrum = fht.spectrum()?;
+                    spectrum.title = format!("FFT of {}", doc.title);
+                    let output = self.insert_doc(spectrum);
+                    self.transforms.insert(output, fht);
+                    output
+                };
+                let label = if matches!(cmd, Command::InverseFft) { "Inverse FFT" } else { "FFT" };
+                self.macro_recorder.push(format!(r#"run("{label}");"#));
+                Ok(CommandOutcome::ImageOpened(output))
+            }
             Command::FindEdges => {
                 let doc = self.active_doc_mut()?;
                 let is_stack = doc.stack_size() > 1;
@@ -3378,10 +3424,14 @@ impl Session {
         let format = match detect_image_format(path) {
             Ok(ImageFileFormat::Png) => RasterSaveFormat::Png,
             Ok(ImageFileFormat::Jpeg) => RasterSaveFormat::Jpeg,
+            Ok(ImageFileFormat::Gif) => RasterSaveFormat::Gif,
+            Ok(ImageFileFormat::Bmp) => RasterSaveFormat::Bmp,
             Ok(ImageFileFormat::Tiff) => RasterSaveFormat::Tiff,
             Err(_) => match extension.as_deref() {
                 Some("png") => RasterSaveFormat::Png,
                 Some("jpg" | "jpeg") => RasterSaveFormat::Jpeg,
+                Some("gif") => RasterSaveFormat::Gif,
+                Some("bmp") => RasterSaveFormat::Bmp,
                 _ => RasterSaveFormat::Tiff,
             },
         };
@@ -3400,6 +3450,8 @@ impl Session {
             RasterSaveFormat::Tiff => save_tiff(path, doc)?,
             RasterSaveFormat::Png => save_png(path, doc)?,
             RasterSaveFormat::Jpeg => save_jpeg(path, doc, 75)?,
+            RasterSaveFormat::Gif => save_gif(path, doc)?,
+            RasterSaveFormat::Bmp => save_bmp(path, doc)?,
         }
         self.dirty_images.remove(&id);
         self.saved_image_paths.insert(id, remembered_path);
@@ -3447,6 +3499,7 @@ impl Session {
         self.dirty_images.remove(&id);
         self.saved_image_paths.remove(&id);
         self.image_revisions.remove(&id);
+        self.transforms.remove(&id);
         let removed = self.images.remove(&id).is_some();
         if self.active_image == Some(id) {
             self.active_image = self.images.keys().last().copied();
@@ -3570,6 +3623,7 @@ impl Session {
         self.dirty_images.clear();
         self.saved_image_paths.clear();
         self.image_revisions.clear();
+        self.transforms.clear();
         self.images.clear();
         self.active_image = None;
     }
@@ -3802,12 +3856,15 @@ fn validate_plugin_filter_output(
         )));
     }
     if image.calibration != expected.calibration
+        || image.density != expected.density
+        || image.slice_labels != expected.slice_labels
+        || image.composite_display != expected.composite_display
         || image.display_range != expected.display_range
         || image.roi != expected.roi
         || image.threshold != expected.threshold
     {
         return Err(SessionError::InvalidPluginFilterOutput(
-            "calibration, display range, selection or threshold metadata changed".to_string(),
+            "calibration, labels, channel display, display range, selection or threshold metadata changed".to_string(),
         ));
     }
 

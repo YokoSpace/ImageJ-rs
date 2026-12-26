@@ -15,6 +15,7 @@ pub enum AppAction {
     SaveAs,
     SaveAsPng,
     SaveAsJpeg,
+    SaveAsBmp,
     SaveResults,
     Close,
     CloseImage(ImageId),
@@ -67,6 +68,8 @@ pub enum AppAction {
     StackToImages,
     Smooth,
     Sharpen,
+    Fft,
+    InverseFft,
     FindEdges,
     EnhanceContrast,
     GaussianBlur,
@@ -188,6 +191,7 @@ const FILE_NEW: &[MenuNode] = &[item("Image...", None, AppAction::NewImage)];
 const FILE_SAVE_AS: &[MenuNode] = &[
     item("Tiff...", None, AppAction::SaveAs),
     item("Jpeg...", None, AppAction::SaveAsJpeg),
+    item("BMP...", None, AppAction::SaveAsBmp),
     item("PNG...", None, AppAction::SaveAsPng),
     item("Results...", None, AppAction::SaveResults),
 ];
@@ -324,7 +328,17 @@ const PROCESS_MENU: &[MenuNode] = &[
     submenu("Noise", PROCESS_NOISE),
     submenu("Binary", PROCESS_BINARY),
     submenu("Math", PROCESS_MATH),
-    unsupported("FFT", None),
+    submenu("FFT", &[
+        item("FFT", None, AppAction::Fft),
+        item("Inverse FFT", None, AppAction::InverseFft),
+        unsupported("Redisplay Power Spectrum", None),
+        unsupported("FFT Options...", None),
+        unsupported("Bandpass Filter...", None),
+        unsupported("Custom Filter...", None),
+        unsupported("FD Math...", None),
+        unsupported("Swap Quadrants", None),
+        unsupported("Make Circular Selection...", None),
+    ]),
     // Menus.java 203-207: after the FFT submenu, Image Calculator follows
     // the separator (the unwired Batch submenu sits in between).
     SEPARATOR,
@@ -676,7 +690,7 @@ impl ImageJApp {
             }
             OpenTiff => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Image", &["tif", "tiff", "png", "jpg", "jpeg"])
+                    .add_filter("Image", &["tif", "tiff", "png", "bmp", "jpg", "jpeg"])
                     .pick_file()
                 {
                     let _ = self.open_image_file(path);
@@ -721,6 +735,14 @@ impl ImageJApp {
                     .save_file()
                 {
                     let _ = self.save_active_jpeg(path);
+                }
+            }
+            SaveAsBmp => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("BMP Image", &["bmp"])
+                    .save_file()
+                {
+                    let _ = self.save_active_bmp(path);
                 }
             }
             SaveResults => {
@@ -897,6 +919,20 @@ impl ImageJApp {
                 let _ = self.sharpen_active();
             }
             EnhanceContrast => self.open_enhance_dialog(),
+            Fft | InverseFft => {
+                let (command, label) = if matches!(action, Fft) {
+                    (Command::Fft, "FFT")
+                } else {
+                    (Command::InverseFft, "Inverse FFT")
+                };
+                match self.session.dispatch(command) {
+                    Ok(_) => self.status_message = label.into(),
+                    Err(e) => {
+                        self.status_message = e.to_string();
+                        self.dialogs.last_error = Some(e.to_string());
+                    }
+                }
+            }
             FindEdges => {
                 let _ = self.find_edges_active();
             }

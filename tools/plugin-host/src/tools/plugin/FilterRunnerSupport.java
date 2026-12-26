@@ -21,8 +21,8 @@ import java.util.Arrays;
  * The deliberately narrow image-processing subset of the plugin host.
  *
  * Supported: 8-bit grayscale, 16-bit grayscale, 32-bit float and RGB images,
- * optionally as a plain single-channel Z-stack, with an optional in-bounds
- * rectangular ROI, default spatial calibration, and display range metadata
+ * including composite hyperstacks, with an optional in-bounds
+ * rectangular ROI, spatial calibration, and display range metadata
  * that survives the TIFF round trip unchanged. PlugInFilterRunner itself
  * decides between the whole stack (DOES_STACKS) and the single current slice.
  * Everything else is rejected before an output file is published. The actual
@@ -88,6 +88,10 @@ final class FilterRunnerSupport {
         configureCurrentSlice(imp, currentSliceSpec);
 
         Roi inputRoi = copyRoi(imp.getRoi());
+        int[] dimensions = imp.getDimensions();
+        int[] position = new int[]{imp.getC(), imp.getZ(), imp.getT()};
+        int current = imp.getCurrentSlice();
+        Calibration calibration = imp.getCalibration().copy();
         int width = imp.getWidth();
         int height = imp.getHeight();
         int type = imp.getType();
@@ -137,6 +141,13 @@ final class FilterRunnerSupport {
         validateOutputImage(
                 imp, type, width, height, stackSize, displayMin, displayMax, inputRoi, inputLut);
 
+        if (!Arrays.equals(dimensions, imp.getDimensions())
+                || !Arrays.equals(position, new int[]{imp.getC(), imp.getZ(), imp.getT()}) || current != imp.getCurrentSlice()) {
+            throw new UnsupportedFilterException("filter changed stack dimensions or position");
+        }
+        if (!calibration.equals(imp.getCalibration())) {
+            throw new UnsupportedFilterException("filter changed spatial calibration");
+        }
         publishOutputImage(imp, outputImagePath);
         return result;
     }
@@ -164,7 +175,7 @@ final class FilterRunnerSupport {
                     + stackSize + " slice(s)");
         }
         if (currentSlice != imp.getCurrentSlice()) {
-            imp.setSlice(currentSlice);
+            imp.setPosition(currentSlice);
         }
     }
 
@@ -181,17 +192,6 @@ final class FilterRunnerSupport {
                     "the narrow PlugInFilter host supports 8-bit/16-bit/32-bit grayscale and "
                     + "RGB images; got " + typeName(type));
         }
-        // Only plain single-channel Z-stacks can be transferred; a C or T
-        // hyperstack dimension could not round-trip through the runner's
-        // plain-stack path.
-        if (imp.isHyperStack()
-                || imp.getNChannels() != 1
-                || imp.getNFrames() != 1
-                || imp.getNSlices() != imp.getStackSize()) {
-            throw new UnsupportedFilterException(
-                    "the narrow PlugInFilter host does not support hyperstacks; got "
-                    + imp.getNChannels() + "x" + imp.getNSlices() + "x" + imp.getNFrames());
-        }
         requireSupportedMetadata(imp, "input");
         // FileSaver stores the display range of 16/32-bit images in the
         // ImageDescription (FileSaver.java 775-784); it must round-trip.
@@ -200,7 +200,7 @@ final class FilterRunnerSupport {
                     "input image has a non-finite display range (" + imp.getDisplayRangeMin()
                     + ".." + imp.getDisplayRangeMax() + ")");
         }
-        if (type == ImagePlus.GRAY8 && !isDefaultGrayLut(imp)) {
+        if (type == ImagePlus.GRAY8 && !imp.isComposite() && !isDefaultGrayLut(imp)) {
             throw new UnsupportedFilterException(
                     "input image has a non-default 8-bit LUT that this spike cannot preserve");
         }
@@ -208,13 +208,8 @@ final class FilterRunnerSupport {
 
     private static void requireSupportedMetadata(ImagePlus imp, String stage) {
         Calibration cal = imp.getCalibration();
-        if (cal.pixelWidth != 1.0
-                || cal.pixelHeight != 1.0
-                || cal.pixelDepth != 1.0
-                || !"pixel".equals(cal.getUnit())
-                || !"pixel".equals(cal.getXUnit())
-                || !"pixel".equals(cal.getYUnit())
-                || !"pixel".equals(cal.getZUnit())
+        if (!cal.getUnit().equals(cal.getYUnit())
+                || !cal.getUnit().equals(cal.getZUnit())
                 || cal.getInvertY()
                 || cal.getFunction() != Calibration.NONE
                 || cal.getCoefficients() != null

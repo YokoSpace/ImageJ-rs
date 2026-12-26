@@ -29872,7 +29872,7 @@ public class FftProbe {
             src.calibration.pixel_width = 2.5;
             let f = ij_core::fft::Fht::forward(&src).unwrap();
             let s = f.spectrum().unwrap();
-            let inv = f.inverse_float().unwrap();
+            let inv = f.inverse_static().unwrap();
             assert_eq!(
                 lines.next().unwrap(),
                 format!(
@@ -29951,7 +29951,71 @@ public class FftDensity {
             zero_clip: false,
         });
         let transform = ij_core::fft::Fht::forward(&doc).unwrap();
-        for result in [transform.spectrum().unwrap(), transform.inverse_float().unwrap()] {
+        for result in [transform.spectrum().unwrap(), transform.inverse_static().unwrap()] {
+            let unit = result.density.as_ref().map_or("Gray Value", |d| d.unit.as_str());
+            actual.push(format!(
+                "{} {unit} {:.1} {:.1}",
+                result.plane().bit_depth(),
+                result.density_value(3.0),
+                result.calibration.pixel_width,
+            ));
+        }
+    }
+    assert_eq!(actual.join("\n"), output.trim());
+}
+
+#[test]
+fn fft_menu_density_calibration_matches_java() {
+    let output = run_java_harness(
+        "FftMenuDensity",
+        r#"
+import ij.ImagePlus;
+import ij.WindowManager;
+import ij.measure.Calibration;
+import ij.macro.Interpreter;
+import ij.plugin.FFT;
+import ij.process.ByteProcessor;
+import ij.process.ShortProcessor;
+
+public class FftMenuDensity {
+    public static void main(String[] args) {
+        Interpreter.batchMode = true;
+        for (int depth : new int[]{8, 16}) {
+            ImagePlus source = new ImagePlus("src",
+                depth == 8 ? new ByteProcessor(4, 4) : new ShortProcessor(4, 4));
+            source.getCalibration().pixelWidth = 2.5;
+            source.getCalibration().setFunction(Calibration.STRAIGHT_LINE, new double[]{10, 2}, "OD");
+            source.show();
+            for (String command : new String[]{"fft", "inverse"}) {
+                new FFT().run(command);
+                ImagePlus result = WindowManager.getCurrentImage();
+                Calibration cal = result.getCalibration();
+                System.out.printf(java.util.Locale.ROOT, "%d %s %.1f %.1f%n",
+                    result.getBitDepth(), cal.getValueUnit(), cal.getCValue(3), cal.pixelWidth);
+            }
+        }
+        System.exit(0);
+    }
+}
+"#,
+    );
+    let mut actual = Vec::new();
+    for plane in [
+        PixelPlane::Gray8((0..16).collect()),
+        PixelPlane::Gray16((0..16).collect()),
+    ] {
+        let mut source = ImageDocument::new("src", 4, 4, plane).unwrap();
+        source.calibration.pixel_width = 2.5;
+        source.density = Some(ij_core::DensityCalibration {
+            coefficients: vec![10.0, 2.0],
+            unit: "OD".into(),
+            zero_clip: false,
+        });
+        let mut session = Session::new();
+        session.insert_doc(source);
+        for command in [Command::Fft, Command::InverseFft] {
+            session.dispatch(command).unwrap();
+            let result = session.active_doc().unwrap();
             let unit = result.density.as_ref().map_or("Gray Value", |d| d.unit.as_str());
             actual.push(format!(
                 "{} {unit} {:.1} {:.1}",
@@ -30201,6 +30265,8 @@ fn image_sequence_folder_and_export_parity() {
         (ImageFileFormat::Tiff, "tif"),
         (ImageFileFormat::Png, "png"),
         (ImageFileFormat::Jpeg, "jpeg"),
+        (ImageFileFormat::Bmp, "bmp"),
+        (ImageFileFormat::Gif, "gif"),
     ] {
         let opts = Export {
             format,
@@ -30322,4 +30388,244 @@ fn image_sequence_mismatch_and_limits() {
     std::fs::write(&bad, b"broken").unwrap();
     assert!(open_sequence(input.path(), &selection, |_, _| true).is_err());
     assert_eq!(std::fs::read(bad).unwrap(), b"broken");
+}
+
+#[test]
+fn fft_menu_mask_and_roi_match_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for plane in [
+        PixelPlane::Gray8((0..63).map(|i| (i * 37 % 251) as u8).collect()),
+        PixelPlane::Gray16((0..63).map(|i| i * 811).collect()),
+        PixelPlane::Gray32((0..63).map(|i| i as f32 / 7. - 3.).collect()),
+        PixelPlane::ColorRgb((0..63).map(|i| 0xff000000 | (i * 234571 % 0x1000000)).collect()),
+    ] {
+        let source = ImageDocument::new("source", 9, 7, plane).unwrap();
+        for edit in [None, Some(0), Some(255)] {
+            let mask = edit
+                .map(|v| format!("setPixel(1,2,{v});"))
+                .unwrap_or_default();
+            let java = bridge
+                .run_macro_on_image(
+                    &source,
+                    &format!(r#"makeRectangle(1,1,7,5); run("FFT"); {mask} run("Inverse FFT");"#),
+                )
+                .unwrap()
+                .output_image
+                .unwrap();
+            let mut session = Session::new();
+            session.insert_doc(source.clone());
+            session
+                .active_doc_mut()
+                .unwrap()
+                .set_rect_roi(1, 1, 7, 5)
+                .unwrap();
+            session.dispatch(Command::Fft).unwrap();
+            if let Some(v) = edit {
+                let PixelPlane::Gray8(ps) = session.active_doc_mut().unwrap().plane_mut() else {
+                    panic!()
+                };
+                ps[17] = v;
+            }
+            session.dispatch(Command::InverseFft).unwrap();
+            let inv = session.active_doc().unwrap();
+            assert_eq!((inv.width, inv.height), (java.width, java.height));
+            assert_eq!(inv.plane(), java.plane(), "edit {edit:?}");
+        }
+    }
+}
+
+#[test]
+fn parity_bmp() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for (kind, value, expected) in [
+        (
+            "RGB",
+            0x123456,
+            PixelPlane::ColorRgb(vec![
+                0xff123456, 0xff000000, 0xff000000, 0xff000000, 0xff000000, 0xff000000,
+            ]),
+        ),
+        ("16-bit", 32768, PixelPlane::Gray8(vec![128, 0, 0, 0, 0, 0])),
+    ] {
+        let path = dir.path().join(format!("{kind}.bmp"));
+        bridge.eval_macro(&format!(r#"newImage("bmp","{kind} black",3,2,1); setPixel(0,0,{value}); if (bitDepth==16) setMinAndMax(0,65535); saveAs("BMP","{}");"#,path.display())).unwrap();
+        let doc = load_image(&path).unwrap();
+        assert_eq!(doc.plane(), &expected);
+
+        let saved = dir.path().join("rust.bmp");
+        ij_io::save_bmp(&saved, &doc).unwrap();
+        let mut bytes = std::fs::read(&saved).unwrap();
+        let offset = u32::from_le_bytes(bytes[10..14].try_into().unwrap()) as usize;
+        assert_eq!(&bytes[offset..], &std::fs::read(&path).unwrap()[offset..]);
+        bytes[22..26].copy_from_slice(&(-2i32).to_le_bytes());
+        let stride = (bytes.len() - offset) / 2;
+        let (bottom, top) = bytes[offset..].split_at_mut(stride);
+        bottom.swap_with_slice(top);
+        std::fs::write(&saved, &bytes).unwrap();
+        assert_eq!(load_image(&saved).unwrap().plane(), &expected);
+        if kind == "16-bit" {
+            bytes[54 + 128 * 4..57 + 128 * 4].copy_from_slice(&[33, 22, 11]);
+            std::fs::write(&saved, &bytes).unwrap();
+            let indexed = load_image(&saved).unwrap();
+            let PixelPlane::Color256 { pixels, lut } = indexed.plane() else {
+                panic!()
+            };
+            assert_eq!(
+                (pixels[0], lut.r[128], lut.g[128], lut.b[128]),
+                (128, 11, 22, 33)
+            );
+            ij_io::save_bmp(&saved, &indexed).unwrap();
+            assert_eq!(load_image(&saved).unwrap().plane(), indexed.plane());
+        }
+    }
+}
+
+#[test]
+fn parity_gif() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stack.gif");
+    bridge.eval_macro(&format!(r#"newImage("g","8-bit black",3,2,2);setPixel(0,0,31);setSlice(2);setPixel(1,0,73);saveAs("Gif","{}");"#,path.display())).unwrap();
+    let mut doc = load_image(&path).unwrap();
+    assert_eq!(
+        doc.slices,
+        vec![
+            PixelPlane::Gray8(vec![31, 0, 0, 0, 0, 0]),
+            PixelPlane::Gray8(vec![0, 73, 0, 0, 0, 0])
+        ]
+    );
+
+    doc.current_slice = 2;
+    ij_io::save_gif(&path, &doc).unwrap();
+    let out = bridge
+        .eval_macro(&format!(
+            r#"open("{}");print(bitDepth,nSlices,getPixel(0,0));setSlice(2);print(getPixel(1,0));"#,
+            path.display()
+        ))
+        .unwrap();
+    assert_eq!(out.stdout.trim(), "8 2 31\n73");
+
+    // Two 2x1 frames. The second has a local green palette and transparent index zero.
+    let fixture = [
+        b"GIF89a\x02\0\x01\0\x80\0\0\0\0\0\xff\0\0".as_slice(),
+        b"!\xf9\x04\x09\0\0\0\0,\0\0\0\0\x02\0\x01\0\0\x02\x02\x0cS\0",
+        b"!\xf9\x04\x09\0\0\0\0,\0\0\0\0\x02\0\x01\0\x80\0\0\0\0\xff\0\x02\x02\x0cQ\0;",
+    ]
+    .concat();
+    std::fs::write(&path, fixture).unwrap();
+    let out = bridge
+        .eval_macro(&format!(
+            r#"open("{}");setSlice(2);print(bitDepth,getPixel(0,0),getPixel(1,0));"#,
+            path.display()
+        ))
+        .unwrap();
+    let gif = load_image(&path).unwrap();
+    let PixelPlane::ColorRgb(rgb) = &gif.slices[1] else {
+        panic!()
+    };
+    assert_eq!(
+        out.stdout.trim(),
+        format!("24 {} {}", rgb[0] as i32, rgb[1] as i32)
+    );
+}
+
+#[test]
+fn parity_raw() {
+    use ij_io::{RawOptions, RawType, load_raw};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("signed.raw");
+    std::fs::write(&path, [1, 0, 128, 255, 255, 3, 0, 0, 255, 127, 15]).unwrap();
+    let out=bridge.eval_macro(&format!(r#"run("Raw...", "open=[{}] image=[16-bit Signed] width=2 height=1 offset=1 number=2 gap=1 little-endian"); print(nSlices,getPixel(0,0),getPixel(1,0));setSlice(2);print(getPixel(0,0),getPixel(1,0));"#,path.display())).unwrap();
+    let options = RawOptions {
+        width: 2,
+        height: 1,
+        offset: 1,
+        gap: 1,
+        images: 2,
+        little_endian: true,
+        kind: RawType::I16,
+    };
+    let doc = load_raw(&path, options).unwrap();
+    let [PixelPlane::Gray16(a), PixelPlane::Gray16(b)] = doc.slices.as_slice() else {
+        panic!()
+    };
+    assert_eq!(
+        out.stdout.trim(),
+        format!("2 {} {}\n{} {}", a[0], a[1], b[0], b[1])
+    );
+
+    ij_io::save_raw(&path, &doc, false, true).unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        [128, 0, 255, 255, 0, 0, 127, 255]
+    );
+    let packed = RawOptions {
+        offset: 0,
+        gap: 0,
+        little_endian: false,
+        ..options
+    };
+    assert_eq!(load_raw(&path, packed).unwrap().slices, doc.slices);
+    for width in [0, u32::MAX] {
+        assert!(load_raw(&path, RawOptions { width, ..packed }).is_err())
+    }
+    assert!(
+        load_raw(
+            &path,
+            RawOptions {
+                gap: u64::MAX,
+                ..packed
+            }
+        )
+        .is_err()
+    );
+    std::fs::write(&path, [1, 2, 3]).unwrap();
+    let short = RawOptions {
+        kind: RawType::U8,
+        ..packed
+    };
+    let out=bridge.eval_macro(&format!(r#"run("Raw...", "open=[{}] image=[8-bit] width=2 height=1 offset=0 number=2 gap=0");print(nSlices,getPixel(0,0),getPixel(1,0));"#,path.display())).unwrap();
+    let doc = load_raw(&path, short).unwrap();
+    let PixelPlane::Gray8(v) = doc.plane() else {
+        panic!()
+    };
+    assert_eq!(
+        out.stdout.trim(),
+        format!("{} {} {}", doc.slices.len(), v[0], v[1])
+    );
+    assert_eq!(
+        load_raw(&path, RawOptions { width: 4, ..short })
+            .unwrap()
+            .plane(),
+        &PixelPlane::Gray8(vec![1, 2, 3, 0])
+    );
+    for little_endian in [false, true] {
+        for (kind, plane) in [
+            (RawType::F32, PixelPlane::Gray32(vec![-1.25, 0.5])),
+            (RawType::U16, PixelPlane::Gray16(vec![17, 65535])),
+            (
+                RawType::Rgb,
+                PixelPlane::ColorRgb(vec![0xff123456, 0xffabcdef]),
+            ),
+        ] {
+            let doc = ImageDocument::new("raw", 2, 1, plane).unwrap();
+            ij_io::save_raw(&path, &doc, little_endian, false).unwrap();
+            assert_eq!(
+                load_raw(
+                    &path,
+                    RawOptions {
+                        kind,
+                        little_endian,
+                        images: 1,
+                        ..packed
+                    }
+                )
+                .unwrap()
+                .plane(),
+                doc.plane()
+            );
+        }
+    }
 }

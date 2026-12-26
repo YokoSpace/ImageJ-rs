@@ -115,7 +115,7 @@ pub enum PluginFilterInputError {
     #[error("image type is not supported; `{title}` is {detail}")]
     UnsupportedImageType { title: String, detail: String },
     #[error(
-        "image stacks must be plain single-channel Z-stacks; `{title}` has {slices} plane(s) with C/Z/T={n_channels}/{n_slices}/{n_frames}"
+        "invalid stack dimensions or missing channel display metadata; `{title}` has {slices} plane(s) with C/Z/T={n_channels}/{n_slices}/{n_frames}"
     )]
     UnsupportedStack {
         title: String,
@@ -135,7 +135,7 @@ pub enum PluginFilterInputError {
     },
     #[error("only in-bounds rectangular ROIs are supported; {detail}")]
     UnsupportedRoi { detail: String },
-    #[error("only the transferable default metadata is supported; {detail}")]
+    #[error("only the transferable spatial metadata is supported; {detail}")]
     UnsupportedMetadata { detail: String },
 }
 
@@ -496,8 +496,8 @@ impl PluginDialogSchema {
 ///
 /// The image is transferred through a temporary TIFF and the returned image is
 /// read back from a second TIFF. Supported inputs are 8-bit/16-bit/32-bit
-/// grayscale and RGB images (single-plane or plain single-channel Z-stacks),
-/// an optional in-bounds rectangular ROI, and transferable default
+/// grayscale and RGB images (including composite hyperstacks),
+/// an optional in-bounds rectangular ROI, and transferable spatial
 /// calibration/display-range metadata. Whether the plugin's `setup()` flags
 /// cover the image type is checked by the Java host, mirroring
 /// `PlugInFilterRunner.checkImagePlus`.
@@ -659,10 +659,10 @@ fn next_run_id() -> String {
     )
 }
 
-struct HostProcessOutput {
-    status: std::process::ExitStatus,
-    stdout: String,
-    stderr: String,
+pub(crate) struct HostProcessOutput {
+    pub(crate) status: std::process::ExitStatus,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 /// Kills the whole child process group on Unix. The direct child is put in its
@@ -794,7 +794,7 @@ fn collect_output(
     (stdout, stderr)
 }
 
-fn run_host_process(
+pub(crate) fn run_host_process(
     cmd: &mut Command,
     timeout: Duration,
     cancel: Option<&CancellationToken>,
@@ -1533,7 +1533,13 @@ impl PluginBridge {
                 ),
             });
         }
-        if image.calibration != request.image.calibration
+        if image.n_channels != request.image.n_channels
+            || image.n_slices != request.image.n_slices
+            || image.n_frames != request.image.n_frames
+            || image.slice_labels != request.image.slice_labels
+            || image.composite_display != request.image.composite_display
+            || image.density != request.image.density
+            || image.calibration != request.image.calibration
             || image.display_range != request.image.display_range
         {
             return Err(PluginBridgeError::FilterRejected {
@@ -1547,12 +1553,8 @@ impl PluginBridge {
         // current slice of the loaded stack is always 1.
         image.title = request.image.title.clone();
         image.roi = request.image.roi.clone();
-        image.n_channels = request.image.n_channels;
-        image.n_slices = request.image.n_slices;
-        image.n_frames = request.image.n_frames;
         image.current_slice = request.image.current_slice;
         image.position = request.image.position;
-        image.slice_labels = request.image.slice_labels.clone();
         image.threshold = request.image.threshold.clone();
         image.snapshot = None;
         image.snapshot_dimensions = None;
@@ -1605,12 +1607,12 @@ pub fn plane_kind(plane: &PixelPlane) -> FilterPlaneKind {
 /// (PlugInFilterRunner.java 379-427). In particular, ROI bounds are computed
 /// in `i64` so `x + width` cannot overflow `i32`.
 pub fn validate_filter_request(doc: &ImageDocument) -> Result<(), PluginFilterInputError> {
-    // Only a plain single-channel Z-stack (or a single plane) can be
-    // transferred: the multi-page TIFF opens as a 1 x N x 1 ImagePlus stack
-    // (FileOpener.setCalibration, FileOpener.java 468-482). C or T
-    // hyperstack dimensions cannot round-trip through it.
     let planes = doc.slices.len();
-    if doc.n_channels != 1 || doc.n_frames != 1 || doc.n_slices as usize != planes {
+    let count = doc.n_channels.checked_mul(doc.n_slices)
+        .and_then(|n| n.checked_mul(doc.n_frames));
+    if planes == 0 || count.map(|n| n as usize) != Some(planes)
+        || (doc.n_channels > 1 && doc.composite_display.is_none())
+    {
         return Err(PluginFilterInputError::UnsupportedStack {
             title: doc.title.clone(),
             slices: planes,
@@ -1621,7 +1623,7 @@ pub fn validate_filter_request(doc: &ImageDocument) -> Result<(), PluginFilterIn
     }
     if doc.current_slice < 1
         || doc.current_slice as usize > planes
-        || doc.position != [1, doc.current_slice, 1]
+        || doc.convert_index_to_position(doc.current_slice as i32).ok() != Some(doc.position)
     {
         return Err(PluginFilterInputError::UnsupportedStackPosition {
             title: doc.title.clone(),
@@ -1645,7 +1647,9 @@ pub fn validate_filter_request(doc: &ImageDocument) -> Result<(), PluginFilterIn
         });
     }
 
-    if doc.calibration != Calibration::default() {
+    if doc.density.is_some() || doc.calibration.invert_y
+        || (doc.n_channels == 1 && doc.n_frames == 1 && doc.calibration != Calibration::default())
+    {
         return Err(PluginFilterInputError::UnsupportedMetadata {
             detail: format!(
                 "calibration metadata ({} x {} {}, invert_y={}) cannot be preserved",

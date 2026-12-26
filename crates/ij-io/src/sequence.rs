@@ -1,5 +1,7 @@
 //! FolderOpener and StackWriter for ordinary (non-virtual) image sequences.
-use super::{ImageFileFormat, IoError, load_image, save_jpeg, save_png, save_tiff};
+use super::{
+    ImageFileFormat, IoError, load_image, save_bmp, save_gif, save_jpeg, save_png, save_tiff,
+};
 use ij_core::ImageDocument;
 use std::{
     fs, io,
@@ -69,7 +71,7 @@ pub fn open_sequence(
         };
         if !matches!(
             ext.to_ascii_lowercase().as_str(),
-            "tif" | "tiff" | "png" | "jpg" | "jpeg"
+            "tif" | "tiff" | "png" | "jpg" | "jpeg" | "bmp" | "gif"
         ) {
             continue;
         }
@@ -190,6 +192,8 @@ pub fn destinations(
         ImageFileFormat::Tiff => "tif",
         ImageFileFormat::Png => "png",
         ImageFileFormat::Jpeg => "jpeg",
+        ImageFileFormat::Bmp => "bmp",
+        ImageFileFormat::Gif => "gif",
     };
     Ok((0..doc.slices.len())
         .map(|i| {
@@ -237,6 +241,8 @@ pub fn save_sequence(
             ImageFileFormat::Tiff => save_tiff(&tmp, &image)?,
             ImageFileFormat::Png => save_png(&tmp, &image)?,
             ImageFileFormat::Jpeg => save_jpeg(&tmp, &image, 85)?,
+            ImageFileFormat::Bmp => save_bmp(&tmp, &image)?,
+            ImageFileFormat::Gif => save_gif(&tmp, &image)?,
         }
         pending.push((tmp, path));
     }

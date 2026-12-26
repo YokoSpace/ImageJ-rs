@@ -272,6 +272,12 @@ fn malformed_or_wrong_identity_output_is_rejected_atomically() {
             }),
         ),
         (
+            "slice label",
+            Box::new(|r: &mut PluginFilterRun| {
+                r.image.slice_labels[0] = Some("replaced".into());
+            }),
+        ),
+        (
             "run invocations",
             Box::new(|r: &mut PluginFilterRun| {
                 r.run_invocations = 0;

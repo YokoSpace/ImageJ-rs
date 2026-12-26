@@ -84,7 +84,7 @@ public class ReferenceFilterRunner {
         if (currentSliceSpec != null) {
             // A filter without DOES_STACKS processes only the current slice,
             // so the oracle must pin the same slice as the narrow host.
-            imp.setSlice(Integer.parseInt(currentSliceSpec.trim()));
+            imp.setPosition(Integer.parseInt(currentSliceSpec.trim()));
         }
 
         try {
@@ -98,6 +98,7 @@ public class ReferenceFilterRunner {
                 ij.plugin.frame.Recorder.saveCommand();
                 System.out.println("RECORDED_MACRO=" + ij.plugin.frame.Recorder.getInstance().getText().trim());
             }
+            System.out.println("POSITION=" + imp.getC() + "," + imp.getZ() + "," + imp.getT() + "," + imp.getCurrentSlice());
             if (!IJ.saveAsTiff(imp, outputImage)) {
                 System.err.println("reference oracle could not save " + outputImage);
                 System.exit(4);

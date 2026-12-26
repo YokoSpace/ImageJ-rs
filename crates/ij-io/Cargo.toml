@@ -10,5 +10,6 @@ serde.workspace = true
 thiserror.workspace = true
 flate2 = "1.1"
 weezl = "0.1"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
 tempfile = "3"
+gif = "0.13"

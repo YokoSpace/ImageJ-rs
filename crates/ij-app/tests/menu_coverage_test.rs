@@ -210,7 +210,7 @@ fn file_menu_matches_imagej_save_entries() {
         panic!("Save As must be a submenu");
     };
     let labels: Vec<_> = children.iter().map(|node| node.label).collect();
-    assert_eq!(labels, ["Tiff...", "Jpeg...", "PNG...", "Results..."]);
+    assert_eq!(labels, ["Tiff...", "Jpeg...", "BMP...", "PNG...", "Results..."]);
     assert!(matches!(
         children[0].kind,
         MenuKind::Item(AppAction::SaveAs)
@@ -221,10 +221,14 @@ fn file_menu_matches_imagej_save_entries() {
     ));
     assert!(matches!(
         children[2].kind,
-        MenuKind::Item(AppAction::SaveAsPng)
+        MenuKind::Item(AppAction::SaveAsBmp)
     ));
     assert!(matches!(
         children[3].kind,
+        MenuKind::Item(AppAction::SaveAsPng)
+    ));
+    assert!(matches!(
+        children[4].kind,
         MenuKind::Item(AppAction::SaveResults)
     ));
 }
@@ -236,6 +240,7 @@ fn save_actions_are_enabled_only_when_they_can_run() {
     assert!(app.action_enabled(AppAction::SaveAs).is_err());
     assert!(app.action_enabled(AppAction::SaveAsPng).is_err());
     assert!(app.action_enabled(AppAction::SaveAsJpeg).is_err());
+    assert!(app.action_enabled(AppAction::SaveAsBmp).is_err());
     assert!(app.action_enabled(AppAction::SaveResults).is_err());
 
     app.open_ramp_8bit("save", 4, 4).unwrap();
@@ -243,6 +248,7 @@ fn save_actions_are_enabled_only_when_they_can_run() {
     assert!(app.action_enabled(AppAction::SaveAs).is_ok());
     assert!(app.action_enabled(AppAction::SaveAsPng).is_ok());
     assert!(app.action_enabled(AppAction::SaveAsJpeg).is_ok());
+    assert!(app.action_enabled(AppAction::SaveAsBmp).is_ok());
     // Save As > Results... needs a row to write.
     assert!(app.action_enabled(AppAction::SaveResults).is_err());
 }

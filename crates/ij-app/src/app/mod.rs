@@ -380,6 +380,9 @@ impl ImageJApp {
     pub fn save_active_jpeg(&mut self, path: PathBuf) -> Result<(), SessionError> {
         self.save_active_command(path.clone(), Command::SaveJpeg { path })
     }
+    pub fn save_active_bmp(&mut self, path: PathBuf) -> Result<(), SessionError> {
+        self.save_active_command(path.clone(), Command::SaveBmp { path })
+    }
 
     pub fn save_active_image(&mut self, path: PathBuf) -> Result<(), SessionError> {
         let id = self.active_image_id().ok_or(SessionError::NoActiveImage)?;

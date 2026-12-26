@@ -9,8 +9,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 mod raster_formats;
+mod raw;
 pub mod sequence;
-pub use raster_formats::{ImageFileFormat, detect_image_format, load_image, save_jpeg, save_png};
+pub use raster_formats::{
+    ImageFileFormat, detect_image_format, load_gif, load_image, save_bmp, save_gif, save_jpeg,
+    save_png,
+};
+pub use raw::{RawOptions, RawType, load_raw, save_raw};
 
 #[derive(Debug, Error)]
 pub enum IoError {

@@ -108,23 +108,91 @@ impl Fht {
         doc.density = self.spectrum_density.clone();
         Ok(doc)
     }
-    pub fn inverse_float(&self) -> Result<ImageDocument, CoreError> {
+    pub fn inverse_static(&self) -> Result<ImageDocument, CoreError> {
+        let mut result = self.inverse(None, false)?;
+        result.density =
+            inverse_density(self.spectrum_density.as_ref(), 8, result.plane().bit_depth());
+        Ok(result)
+    }
+
+    pub fn inverse_menu(&self, spectrum: &ImageDocument) -> Result<ImageDocument, CoreError> {
+        let mask = match spectrum.plane() {
+            PixelPlane::Gray8(v) | PixelPlane::Color256 { pixels: v, .. }
+                if spectrum.width as usize == self.n && spectrum.height as usize == self.n =>
+            {
+                Some(v.as_slice())
+            }
+            _ => None,
+        };
+        let mut result = self.inverse(mask, true)?;
+        result.title = format!(
+            "Inverse FFT of {}",
+            spectrum
+                .title
+                .strip_prefix("FFT of ")
+                .unwrap_or(&spectrum.title)
+        );
+        result.calibration = spectrum.calibration.clone();
+        result.density = inverse_density(
+            spectrum.density.as_ref(),
+            spectrum.plane().bit_depth(),
+            result.plane().bit_depth(),
+        );
+        Ok(result)
+    }
+
+    fn inverse(&self, mask: Option<&[u8]>, menu: bool) -> Result<ImageDocument, CoreError> {
         let mut pixels = self.data.clone();
+        if let Some(ps) = mask {
+            apply_mask(&mut pixels, ps, self.n);
+        }
         transform(&mut pixels, self.n, true);
         let w = self.width as usize;
         for y in 0..self.height as usize {
             pixels.copy_within(y * self.n..y * self.n + w, y * w);
         }
         pixels.truncate(w * self.height as usize);
-        let mut doc = ImageDocument::new("", self.width, self.height, PixelPlane::Gray32(pixels))?;
+        let plane = match (self.depth, menu, &self.rgb) {
+            (8, true, _) => {
+                PixelPlane::Gray8(pixels.into_iter().map(|v| (v + 0.5) as u8).collect())
+            }
+            (16, true, _) => PixelPlane::Gray16(
+                pixels
+                    .into_iter()
+                    .map(|v| (v as f64 + 0.5) as u16)
+                    .collect(),
+            ),
+            (24, _, Some(rgb)) => PixelPlane::ColorRgb(
+                rgb.iter()
+                    .zip(pixels)
+                    .map(|(&p, v)| set_brightness(p, v))
+                    .collect(),
+            ),
+            _ => PixelPlane::Gray32(pixels),
+        };
+        let mut doc = ImageDocument::new("", self.width, self.height, plane)?;
+        doc.display_lut = self.lut.clone();
         doc.calibration = self.calibration.clone();
-        // On conversion to float, Calibration.setImage keeps the value unit.
-        doc.density = self.spectrum_density.as_ref().map(|density| DensityCalibration {
+        Ok(doc)
+    }
+}
+
+// FFT.java 240 copies the spectrum calibration after converting the plane.
+// Calibration.setImage preserves a float output's unit and clears its curve.
+fn inverse_density(
+    density: Option<&DensityCalibration>,
+    source_depth: u8,
+    output_depth: u8,
+) -> Option<DensityCalibration> {
+    let density = density?;
+    match output_depth {
+        32 => Some(DensityCalibration {
             coefficients: Vec::new(),
             unit: density.unit.clone(),
             zero_clip: false,
-        });
-        Ok(doc)
+        }),
+        8 | 16 if source_depth == output_depth => Some(density.clone()),
+        _ => None,
     }
 }
 
@@ -204,4 +272,84 @@ fn transform(x: &mut [f32], n: usize, inverse: bool) {
             x[l] = e - correction;
         }
     }
+}
+
+// FFT.java 365-447: white pass points take precedence over black reject points.
+fn apply_mask(data: &mut [f32], ps: &[u8], n: usize) {
+    let mark = if ps.contains(&255) {
+        255
+    } else if ps.contains(&0) {
+        0
+    } else {
+        return;
+    };
+    let mut mask: Vec<_> = (0..ps.len())
+        .map(|i| {
+            if ps[i] == mark || ps[mirror(i, n)] == mark {
+                mark
+            } else {
+                255 - mark
+            }
+        })
+        .collect();
+    let mut tmp = mask.clone();
+    for _ in 0..3 {
+        for (i, out) in tmp.iter_mut().enumerate() {
+            let (x, y) = (i % n, i / n);
+            let mut sum = 0u16;
+            for row in [(y + n - 1) % n, y, (y + 1) % n] {
+                for col in [(x + n - 1) % n, x, (x + 1) % n] {
+                    sum += mask[row * n + col] as u16;
+                }
+            }
+            *out = ((sum + 4) / 9) as u8;
+        }
+        std::mem::swap(&mut mask, &mut tmp);
+    }
+    for (i, v) in data.iter_mut().enumerate() {
+        *v = ((*v * mask[shift(i, n)] as f32) as f64 / 255.) as f32;
+    }
+}
+
+// ColorProcessor.setBrightness delegates to java.awt.Color's HSB conversions.
+fn set_brightness(p: u32, value: f32) -> u32 {
+    let [r, g, b] = [16, 8, 0].map(|s| (p >> s & 255) as f32);
+    let max = r.max(g).max(b);
+    let delta = max - r.min(g).min(b);
+    let v = value.clamp(0., 1.);
+    let channels = if delta == 0. {
+        [v; 3]
+    } else {
+        let sat = delta / max;
+        let [rc, gc, bc] = [r, g, b].map(|x| (max - x) / delta);
+        let mut hue = if r == max {
+            bc - gc
+        } else if g == max {
+            2. + rc - bc
+        } else {
+            4. + gc - rc
+        };
+        hue /= 6.;
+        if hue < 0. {
+            hue += 1.;
+        }
+        let h = hue.fract() * 6.;
+        let f = h.fract();
+        let (p, q, t) = (
+            v * (1. - sat),
+            v * (1. - sat * f),
+            v * (1. - sat * (1. - f)),
+        );
+        match h as i32 {
+            0 => [v, t, p],
+            1 => [q, v, p],
+            2 => [p, v, t],
+            3 => [p, q, v],
+            4 => [t, p, v],
+            _ => [v, p, q],
+        }
+    };
+    channels
+        .into_iter()
+        .fold(255, |acc, c| acc << 8 | (c * 255. + 0.5) as u32)
 }

@@ -121,6 +121,11 @@ fn run_reference_filter(request: &PluginFilterRequest) -> ImageDocument {
     );
 
     let mut doc = load_tiff(&output).expect("load reference output");
+    let stdout = String::from_utf8(child.stdout).unwrap();
+    let position: Vec<u32> = stdout.lines().find_map(|line| line.strip_prefix("POSITION=")).unwrap()
+        .split(',').map(|value| value.parse().unwrap()).collect();
+    doc.position = [position[0], position[1], position[2]];
+    doc.current_slice = position[3];
     doc.title = request.image.title.clone();
     doc.roi = request.image.roi.clone();
     doc
@@ -542,7 +547,7 @@ fn sixteen_bit_stack_with_does_stacks_matches_imagej_oracle() {
 fn filter_rejects_hyperstack_and_inconsistent_stack_dimensions() {
     let bridge = bridge();
 
-    // A C=2 hyperstack cannot be transferred as a plain ImageJ Z-stack.
+    // A multichannel stack needs explicit channel display metadata.
     let hyperstack = ImageDocument::new_hyperstack(
         "hyper",
         8,
@@ -1146,4 +1151,65 @@ fn generic_dialog_refuses_multiple_dialogs_and_custom_controls() {
         let request = filter_request(class, sample_image_without_roi()).with_macro_options(" ");
         assert_filter_rejected(bridge.run_filter(&request), message);
     }
+}
+
+#[test]
+fn hyperstack_exchange_matches_java_runner() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    let mut doc = ImageDocument::new_hyperstack(
+        "channels",
+        7,
+        3,
+        (1..=8)
+            .map(|i| PixelPlane::Gray8((0..21).map(|p| i * 23 + p).collect()))
+            .collect(),
+        2,
+        2,
+        2,
+    )
+    .unwrap();
+    doc.slice_labels = (1..=8).map(|i| Some(format!("plane-α-{i}"))).collect();
+    doc.calibration = Calibration {
+        pixel_width: 0.5,
+        pixel_height: 0.25,
+        pixel_depth: 1.5,
+        unit: "mm".into(),
+        ..Default::default()
+    };
+    let mut display = CompositeDisplay::new(2, doc.display_range, CompositeDisplayMode::Composite);
+    display.channels[0].lut = display.channels[0].lut.inverted();
+    display.custom_luts = true;
+    doc.composite_display = Some(display);
+    doc.set_position(2, 1, 2);
+    for (class, calls) in [
+        ("fixtures.RectInvertFilter", 1),
+        ("fixtures.StackInvertFilter", 8),
+    ] {
+        let request = filter_request(class, doc.clone());
+        let oracle = run_reference_filter(&request);
+        assert_eq!((oracle.position, oracle.current_slice), ([2, 1, 2], 6));
+        assert_eq!(oracle.slice_labels, doc.slice_labels);
+        assert_eq!(oracle.calibration, doc.calibration);
+        for i in 0..2 {
+            assert_eq!(
+                oracle.composite_display.as_ref().unwrap().channels[i].lut,
+                doc.composite_display.as_ref().unwrap().channels[i].lut
+            );
+        }
+        for i in 0..8 {
+            assert_eq!(oracle.slices[i] != doc.slices[i], calls == 8 || i == 5);
+        }
+        let run = bridge().run_filter(&request).unwrap();
+        assert_eq!(run.run_invocations, calls);
+        assert_eq!(run.image.slices, oracle.slices);
+        assert_eq!(run.image.position, oracle.position);
+        assert_eq!(run.image.current_slice, oracle.current_slice);
+        assert_eq!(run.image.slice_labels, oracle.slice_labels);
+        assert_eq!(run.image.composite_display, oracle.composite_display);
+        assert_eq!(run.image.calibration, oracle.calibration);
+    }
+    assert_filter_rejected(
+        bridge().run_filter(&filter_request("fixtures.OutputCalibrationFilter", doc)),
+        "calibration",
+    );
 }
