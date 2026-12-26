@@ -581,17 +581,18 @@ pub enum Command {
     ResetThreshold,
     InvertStack,
     /// `Image > Stacks > Z Project...` (`ij.plugin.ZProjector`). Projects a
-    /// grayscale stack over `start_slice..=stop_slice` (one-based) into a new
+    /// stack over `start_slice..=stop_slice` (one-based) into a new
     /// image. `start_slice`/`stop_slice` are the raw dialog numbers cast like
     /// `(int)gd.getNextNumber()`; out-of-range values are ignored exactly
     /// like `ZProjector.setStartSlice/setStopSlice` (ZProjector.java
-    /// 110-120). RGB stacks and hyperstacks are rejected because the Java
-    /// RGB/C/Z/T branches are not implemented yet.
+    /// 110-120). Projects all frames by default.
     ZProject {
         options: ij_core::ZProjectionOptions,
     },
     /// Raw GenericDialog numeric fields retain smart-recording text semantics.
     ZProjectFromDialog {
+        #[serde(default)]
+        all_frames: Option<bool>,
         method: ij_core::ZProjectionMethod,
         start: String,
         stop: String,
@@ -1171,8 +1172,9 @@ impl Session {
         &mut self,
         options: ij_core::ZProjectionOptions,
         dialog_fields: Option<[String; 2]>,
+        all_frames: bool,
     ) -> Result<CommandOutcome, SessionError> {
-        let (stack_size, new_doc) = {
+        let (stack_size, record_all, new_doc) = {
             let doc = self.active_doc()?;
             let base = format!("{}{}", options.method.title_prefix(), doc.title);
             // WindowManager.makeUniqueName (WindowManager.java
@@ -1185,8 +1187,9 @@ impl Session {
                 base
             };
             (
-                doc.stack_size() as u32,
-                ij_core::zproject::z_project(doc, &options, title)?,
+                ij_core::zproject::projection_depth(doc),
+                all_frames && doc.n_slices > 1 && doc.n_frames > 1,
+                ij_core::zproject::project_frames(doc, &options, title, all_frames)?,
             )
         };
         let new_id = self.insert_doc(new_doc);
@@ -1230,6 +1233,9 @@ impl Session {
             "projection={}",
             macro_option_value(options.method.label())
         ));
+        if record_all {
+            parts.push("all".into());
+        }
         self.macro_recorder.push(format!(
             "run(\"Z Project...\", \"{}\");",
             macro_string(&parts.join(" "))
@@ -2706,12 +2712,12 @@ impl Session {
                 self.mark_active_dirty();
                 Ok(CommandOutcome::Updated)
             }
-            Command::ZProject { options } => self.dispatch_zproject(options, None),
-            Command::ZProjectFromDialog { method, start, stop } => {
+            Command::ZProject { options } => self.dispatch_zproject(options, None, true),
+            Command::ZProjectFromDialog { method, start, stop, all_frames } => {
                 let options = ij_core::ZProjectionOptions {
                     method, start_slice: zproject_dialog_number(&start), stop_slice: zproject_dialog_number(&stop),
                 };
-                self.dispatch_zproject(options, Some([start,stop]))
+                self.dispatch_zproject(options, Some([start,stop]), all_frames.unwrap_or(true))
             }
             Command::ImagesToStack { options } => self.dispatch_images_to_stack(options, false),
             Command::ImagesToStackMacro => {

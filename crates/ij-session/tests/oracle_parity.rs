@@ -21959,32 +21959,144 @@ fn parity_zproject_composite_sized_stack_uses_plain_java_path() {
 }
 
 #[test]
-fn zproject_rejects_hyperstack_and_rgb_inputs() {
-    let hyperstack = ImageDocument::new_hyperstack(
+fn parity_zproject_rgb_components() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = ImageDocument::new_stack(
         "input.tif",
         4,
-        3,
-        vec![PixelPlane::Gray8(vec![1; 12]); 4],
-        2,
-        2,
         1,
+        vec![
+            PixelPlane::ColorRgb(vec![0xff102030, 0xfffe1122, 0xff001144, 0xff400111]),
+            PixelPlane::ColorRgb(vec![0xff804020, 0xff1133ff, 0xff121144, 0xff770122]),
+        ],
     )
     .unwrap();
-    assert!(dispatch_zproject_error(
-        &hyperstack,
-        zproject_options(ZProjectionMethod::Average, 1.0, 4.0)
-    ));
-    let rgb = ImageDocument::new_stack(
+    let java = zproject_oracle_methods(&bridge, &source, dir.path(), &ZP_ALL_METHODS);
+    for (tag, label, method) in ZP_ALL_METHODS {
+        let oracle = load_tiff(dir.path().join(format!("{tag}.tif"))).unwrap();
+        let mut session = Session::new();
+        let src = session.insert_doc(source.clone());
+        let id = dispatch_zproject(&mut session, zproject_options(method, 1., 2.));
+        let result = session.get_image(id).unwrap();
+        assert_eq!(result.title, zproject_field(&java.stdout, tag, "TITLE"));
+        assert_eq!(result.slices, oracle.slices, "{label}");
+        assert_eq!(session.get_image(src).unwrap().slices, source.slices);
+    }
+}
+
+#[test]
+fn parity_zproject_hyperstack_frames() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = ImageDocument::new_hyperstack(
         "input.tif",
-        4,
+        2,
+        2,
+        (0..12)
+            .map(|i| PixelPlane::Gray8(vec![10 * i; 4]))
+            .collect(),
+        2,
         3,
-        vec![PixelPlane::ColorRgb(vec![0x102030; 12]); 3],
+        2,
     )
     .unwrap();
-    assert!(dispatch_zproject_error(
-        &rgb,
-        zproject_options(ZProjectionMethod::Average, 1.0, 3.0)
-    ));
+    let path = dir.path().join("all.tif");
+    bridge
+        .run_macro_on_image(
+            &source,
+            &format!(
+                r#"Stack.setDimensions(2,3,2);
+        run("Z Project...", "start=2 projection=[Average Intensity] all");
+        saveAs("Tiff", "{}");"#,
+                path.display()
+            ),
+        )
+        .unwrap();
+    let oracle = load_tiff(path).unwrap();
+    let (session, id) = zproject_session(
+        &source,
+        zproject_options(ZProjectionMethod::Average, 2., 3.),
+    );
+    let result = session.get_image(id).unwrap();
+    assert_eq!(result.get_dimensions(), [2, 2, 2, 1, 2]);
+    assert_eq!(result.slices, oracle.slices);
+}
+
+#[test]
+fn parity_zproject_current_frame_lut_and_calibration() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ImageDocument::new_hyperstack(
+        "input.tif",
+        2,
+        2,
+        (0..12)
+            .map(|i| PixelPlane::Gray8(vec![10 * i; 4]))
+            .collect(),
+        2,
+        3,
+        2,
+    )
+    .unwrap();
+    source.calibration.pixel_width = 0.5;
+    source.calibration.pixel_height = 0.5;
+    source.calibration.unit = "µm".into();
+    source.set_position(2, 1, 2);
+    let path = dir.path().join("current.tif");
+    let java = bridge
+        .run_macro_on_image(
+            &source,
+            &format!(
+                r#"Stack.setDimensions(2,3,2);
+        run("Make Composite", "display=Composite");
+        Stack.setPosition(2,1,2);
+        run("Blue");
+        run("Z Project...", "start=2 stop=3 projection=[Max Intensity]");
+        Stack.setPosition(2,1,1);
+        getLut(r,g,b); print("LUT="+r[255]+","+g[255]+","+b[255]);
+        getVoxelSize(pw,ph,pd,unit); print("WIDTH="+pw);
+        saveAs("Tiff", "{}");"#,
+                path.display()
+            ),
+        )
+        .unwrap();
+    let mut display = ij_core::CompositeDisplay::new(
+        3,
+        source.display_range,
+        ij_core::CompositeDisplayMode::Composite,
+    );
+    display.channels.remove(1);
+    source.composite_display = Some(display);
+    let mut session = Session::new();
+    session.insert_doc(source);
+    let CommandOutcome::ImageOpened(id) = session
+        .dispatch(Command::ZProjectFromDialog {
+            method: ZProjectionMethod::Max,
+            start: "2".into(),
+            stop: "3".into(),
+            all_frames: Some(false),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let result = session.get_image(id).unwrap();
+    assert_eq!(result.get_dimensions(), [2, 2, 2, 1, 1]);
+    assert_eq!(result.slices, load_tiff(path).unwrap().slices);
+    let lut = &result.composite_display.as_ref().unwrap().channels[1].lut;
+    assert_eq!(
+        oracle_line(&java.stdout, "LUT="),
+        format!("LUT={},{},{}", lut.r[255], lut.g[255], lut.b[255])
+    );
+    assert_eq!(
+        oracle_line(&java.stdout, "WIDTH="),
+        format!("WIDTH={}", result.calibration.pixel_width)
+    );
+    assert_eq!(
+        session.macro_recorder.last().unwrap(),
+        r#"run("Z Project...", "start=2 projection=[Max Intensity]");"#
+    );
 }
 
 #[test]
@@ -22257,6 +22369,7 @@ fn parity_zproject_dialog_fields_match_real_generic_dialog() {
         actual.insert_doc(source.clone());
         let CommandOutcome::ImageOpened(output) = actual
             .dispatch(Command::ZProjectFromDialog {
+                all_frames: None,
                 method: ZProjectionMethod::Average,
                 start: start.into(),
                 stop: stop.into(),

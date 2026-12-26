@@ -64,7 +64,8 @@ impl ImageJApp {
             // setDefaultBounds resets the slice range on every run
             // (ZProjector.java 202-213, 221-229).
             start: "1".into(),
-            stop: doc.stack_size().to_string(),
+            stop: ij_core::zproject::projection_depth(doc).to_string(),
+            all_frames: (doc.n_slices > 1 && doc.n_frames > 1).then_some(true),
             method_index: self
                 .dialogs
                 .zproject_method
@@ -107,6 +108,7 @@ impl ImageJApp {
             method,
             start: dialog.start,
             stop: dialog.stop,
+            all_frames: dialog.all_frames,
         }) {
             Ok(CommandOutcome::ImageOpened(id)) => {
                 if let Some(doc) = self.session.get_image(id) {
@@ -150,6 +152,9 @@ impl ImageJApp {
                     ui.selectable_value(&mut dialog.method_index, index, method.label());
                 }
             });
+        if let Some(all) = &mut dialog.all_frames {
+            ui.checkbox(all, "All time frames");
+        }
         self.dialogs.zproject = dialog;
     }
 

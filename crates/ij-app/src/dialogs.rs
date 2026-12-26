@@ -136,6 +136,7 @@ pub struct MathDialog {
 /// `source` pins the image the command ran on.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ZProjectDialog {
+    pub all_frames: Option<bool>,
     pub open: bool,
     pub source: Option<ImageId>,
     pub start: String,

@@ -204,46 +204,54 @@ fn zproject_invalid_numeric_field_uses_default_bounds() {
 }
 
 #[test]
-fn zproject_rejects_rgb_and_hyperstack_on_ok() {
+fn zproject_rgb_and_hyperstack_on_ok() {
     let ctx = egui::Context::default();
-    // 24-bit input takes Java's doRGBProjection branch (ZProjector.java
-    // 309-311), which P4.4a does not implement; OK must fail explicitly.
     let (mut app, _) = app_with(
         ImageDocument::new_stack(
             "rgb",
-            4,
-            3,
+            1,
+            1,
             vec![
-                PixelPlane::ColorRgb(vec![0xff000000; 12]),
-                PixelPlane::ColorRgb(vec![0xff00ff00; 12]),
+                PixelPlane::ColorRgb(vec![0xff000000]),
+                PixelPlane::ColorRgb(vec![0xff00ff00]),
             ],
         )
         .unwrap(),
     );
     app.perform(AppAction::ZProject, &ctx);
     assert!(app.dialogs.zproject.open);
-    assert!(app.apply_zproject_dialog(&ctx).is_err());
-    assert!(app.dialogs.last_error.is_some());
-    assert_eq!(app.session.image_ids().len(), 1, "no output created");
-
-    let (mut app, _) = app_with(
-        ImageDocument::new_hyperstack(
-            "hs",
-            4,
-            3,
-            (0..4)
-                .map(|i| PixelPlane::Gray8(vec![i as u8; 12]))
-                .collect(),
-            2,
-            2,
-            1,
-        )
-        .unwrap(),
+    let id = app.apply_zproject_dialog(&ctx).unwrap().unwrap();
+    assert_eq!(
+        app.session.get_image(id).unwrap().plane(),
+        &PixelPlane::ColorRgb(vec![0xff008000])
     );
+    let mut source = ImageDocument::new_hyperstack(
+        "hs",
+        1,
+        1,
+        (0..8).map(|i| PixelPlane::Gray8(vec![i])).collect(),
+        2,
+        2,
+        2,
+    )
+    .unwrap();
+    source.set_position(1, 1, 2);
+    let (mut app, _) = app_with(source);
     app.perform(AppAction::ZProject, &ctx);
-    assert!(app.dialogs.zproject.open);
-    assert!(app.apply_zproject_dialog(&ctx).is_err());
-    assert_eq!(app.session.image_ids().len(), 1, "no output created");
+    assert_eq!(app.dialogs.zproject.stop, "2");
+    assert_eq!(app.dialogs.zproject.all_frames, Some(true));
+    app.cancel_zproject_dialog();
+    assert_eq!(app.session.image_ids().len(), 1);
+    app.perform(AppAction::ZProject, &ctx);
+    let id = app.apply_zproject_dialog(&ctx).unwrap().unwrap();
+    assert_eq!(
+        app.session.get_image(id).unwrap().get_dimensions(),
+        [1, 1, 2, 1, 2]
+    );
+    assert_eq!(
+        app.session.macro_recorder.last().unwrap(),
+        r#"run("Z Project...", "projection=[Average Intensity] all");"#
+    );
 }
 
 #[test]

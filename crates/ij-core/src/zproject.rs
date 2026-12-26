@@ -1,8 +1,4 @@
-//! Z-projection of grayscale stacks, mirroring `ij.plugin.ZProjector`
-//! (original_imagej/ij/plugin/ZProjector.java). Only the plain-stack path is
-//! implemented: RGB stacks (24-bit) and C/Z/T hyperstacks follow Java's
-//! `doRGBProjection`/`doHyperStackProjection` branches, which are out of
-//! scope for this unit.
+//! Z projection following ij.plugin.ZProjector.
 
 use serde::{Deserialize, Serialize};
 
@@ -68,10 +64,6 @@ pub struct ZProjectionOptions {
 
 /// `IJ.error("Z Project", "Stack required")` (ZProjector.java 144-146).
 pub const Z_PROJECT_STACK_REQUIRED: &str = "Stack required";
-/// Plain `ZProjector.doProjection` never handles these (ZProjector.java
-/// 309-311, 383-388); they need the P4.4d1 RGB/hyperstack branches.
-pub const Z_PROJECT_UNSUPPORTED: &str =
-    "Z Project requires a grayscale stack; RGB and hyperstack projection are not implemented";
 /// `doMedianProjection` indexes `slices[0]` of an empty array and crashes
 /// (ZProjector.java 621-625); we fail instead of producing a broken image.
 pub const Z_PROJECT_EMPTY_RANGE: &str = "Z Project: the slice range contains no slices";
@@ -79,15 +71,12 @@ pub const Z_PROJECT_EMPTY_RANGE: &str = "Z Project: the slice range contains no 
 /// Warning dialog text `ZProjector.lutMessage` (ZProjector.java 33-36). The
 /// app shows it through `IJ.showMessageWithCancel` before the dialog when the
 /// source has an inverting LUT (ZProjector.java 149-153).
-pub const Z_PROJECT_INVERTED_LUT_MESSAGE: &str = "Stacks with inverting LUTs may not project correctly.\n\
+pub const Z_PROJECT_INVERTED_LUT_MESSAGE: &str =
+    "Stacks with inverting LUTs may not project correctly.\n\
      To create a standard LUT, invert the stack (Edit/Invert)\n\
      and invert the LUT (Image/Lookup Tables/Invert LUT).";
 
 /// Reason `run("Z Project...")` cannot run on `doc`, or `None`.
-///
-/// Java only errors up front for a single-slice image (ZProjector.java
-/// 144-147); the RGB and hyperstack branches are rejected here because this
-/// unit does not implement them.
 pub fn z_project_block_reason(doc: &ImageDocument) -> Option<&'static str> {
     let Some(first) = doc.slices.first() else {
         return Some("Z Project: invalid stack layout");
@@ -105,9 +94,6 @@ pub fn z_project_block_reason(doc: &ImageDocument) -> Option<&'static str> {
     }
     if doc.stack_size() == 1 {
         return Some(Z_PROJECT_STACK_REQUIRED);
-    }
-    if matches!(doc.plane(), PixelPlane::ColorRgb(_)) || doc.is_hyperstack() {
-        return Some(Z_PROJECT_UNSUPPORTED);
     }
     None
 }
@@ -430,18 +416,162 @@ fn same_type_output(
     }
 }
 
-/// Runs `ZProjector.doProjection` on a plain grayscale stack and returns the
-/// new output document. `title` is the already-unique `makeTitle()` result
-/// (ZProjector.java 606-616); the caller owns window-name uniquification.
-/// Calibration is copied like `doProjection(boolean)` (ZProjector.java
-/// 393-395); ROI and overlay are not carried over.
+pub fn projection_depth(source: &ImageDocument) -> usize {
+    if source.is_hyperstack() {
+        if source.n_slices > 1 {
+            source.n_slices as usize
+        } else {
+            source.n_frames as usize
+        }
+    } else {
+        source.stack_size()
+    }
+}
+
 pub fn z_project(
     source: &ImageDocument,
     options: &ZProjectionOptions,
     title: impl Into<String>,
 ) -> Result<ImageDocument, CoreError> {
+    project_frames(source, options, title, true)
+}
+
+pub fn project_frames(
+    source: &ImageDocument,
+    options: &ZProjectionOptions,
+    title: impl Into<String>,
+    all: bool,
+) -> Result<ImageDocument, CoreError> {
     if let Some(reason) = z_project_block_reason(source) {
         return Err(CoreError::InvalidOperation(reason));
+    }
+    let mut result = if source.is_hyperstack() {
+        let depth = projection_depth(source);
+        let channels = source.n_channels as usize;
+        let frames = if source.n_slices == 1 {
+            1
+        } else {
+            source.n_frames as usize
+        };
+        if channels
+            .checked_mul(depth)
+            .and_then(|n| n.checked_mul(frames))
+            != Some(source.stack_size())
+            || depth == 0
+        {
+            return Err(CoreError::InvalidOperation(
+                "Z Project: invalid stack layout",
+            ));
+        }
+        let mut planes = Vec::new();
+        let mut ranges = Vec::new();
+        for (t, frame) in source.slices.chunks_exact(channels * depth).enumerate() {
+            if !all && frames > 1 && t + 1 != source.get_frame() as usize {
+                continue;
+            }
+            for c in 0..channels {
+                let stack = ImageDocument::new_stack(
+                    "",
+                    source.width,
+                    source.height,
+                    frame[c..].iter().step_by(channels).cloned().collect(),
+                )?;
+                let mut out = project_stack(&stack, options, "")?;
+                ranges.push(out.display_range);
+                planes.push(out.slices.remove(0));
+            }
+        }
+        let mut out = ImageDocument::new_hyperstack(
+            title,
+            source.width,
+            source.height,
+            planes,
+            source.n_channels,
+            1,
+            if all { frames as u32 } else { 1 },
+        )?;
+        out.display_range = ranges[0];
+        if channels > 1 {
+            let mut display = source.composite_display.clone().unwrap_or_else(|| {
+                crate::CompositeDisplay::new(
+                    source.n_channels,
+                    out.display_range,
+                    crate::CompositeDisplayMode::Composite,
+                )
+            });
+            for (ch, range) in display.channels.iter_mut().zip(ranges) {
+                ch.processor_range = None;
+                ch.byte_lut_range = None;
+                if matches!(
+                    options.method,
+                    ZProjectionMethod::Sum | ZProjectionMethod::StandardDeviation
+                ) {
+                    ch.display_range = range;
+                }
+            }
+            out.display_range = display.channels[0].display_range;
+            out.composite_display = Some(display);
+        }
+        out
+    } else {
+        project_stack(source, options, title)?
+    };
+    result.calibration = source.calibration.clone();
+    Ok(result)
+}
+
+fn project_stack(
+    source: &ImageDocument,
+    options: &ZProjectionOptions,
+    title: impl Into<String>,
+) -> Result<ImageDocument, CoreError> {
+    if matches!(source.slices[0], PixelPlane::ColorRgb(_)) {
+        let mut components = Vec::new();
+        let mut max = 0.0_f64;
+        for shift in [16, 8, 0] {
+            let planes = source
+                .slices
+                .iter()
+                .map(|p| {
+                    let PixelPlane::ColorRgb(rgb) = p else {
+                        unreachable!()
+                    };
+                    PixelPlane::Gray8(rgb.iter().map(|v| (v >> shift) as u8).collect())
+                })
+                .collect();
+            let stack = ImageDocument::new_stack("", source.width, source.height, planes)?;
+            let mut component = project_stack(&stack, options, "")?;
+            max = max.max(component.display_range.max);
+            components.push(component.slices.remove(0));
+        }
+        // ZProjector.java 260-282 scales globally before RGBStackMerge.java
+        // 433 converts each float processor using its own reset range.
+        let scale = (255.0 / max) as f32;
+        let mut rgb = vec![0xff000000u32; source.slices[0].len()];
+        for (mut plane, shift) in components.into_iter().zip([16, 8, 0]) {
+            let bytes = match &mut plane {
+                PixelPlane::Gray8(p) => std::mem::take(p),
+                PixelPlane::Gray32(p) => {
+                    for v in p.iter_mut() {
+                        *v *= scale;
+                    }
+                    let r = float_min_max(p);
+                    p.iter()
+                        .map(|&v| crate::float_to_byte(v, r.min, 255.0 / (r.max - r.min)))
+                        .collect()
+                }
+                _ => unreachable!(),
+            };
+            for (pixel, v) in rgb.iter_mut().zip(bytes) {
+                *pixel |= u32::from(v) << shift;
+            }
+        }
+        return ImageDocument::new(
+            title,
+            source.width,
+            source.height,
+            PixelPlane::ColorRgb(rgb),
+        );
     }
     let stack_size = source.stack_size();
     // setStartSlice/setStopSlice silently keep the previous value (the
@@ -467,8 +597,7 @@ pub fn z_project(
         (start - 1)..stop
     };
 
-    let kind =
-        plane_kind(&source.slices[0]).ok_or(CoreError::InvalidOperation(Z_PROJECT_UNSUPPORTED))?;
+    let kind = plane_kind(&source.slices[0]).expect("RGB was split into byte planes");
     let (plane, range_display) = match options.method {
         ZProjectionMethod::Median => {
             median_projection(source, range.start, range.end, slice_count)?
@@ -507,6 +636,5 @@ pub fn z_project(
 
     let mut doc = ImageDocument::new(title, source.width, source.height, plane)?;
     doc.display_range = range_display;
-    doc.calibration = source.calibration.clone();
     Ok(doc)
 }
