@@ -150,6 +150,69 @@ fn apply_button_converts_thresholded_image_to_mask() {
 }
 
 #[test]
+fn indexed_palette_auto_reset_and_apply_match_java() {
+    let ctx = Context::default();
+    let mut app = ImageJApp::new();
+    let lut = ij_core::Lut256 {
+        r: (0..=255u8).map(|i| i.wrapping_mul(37)).collect(),
+        g: (0..=255u8).map(|i| i.wrapping_mul(107)).collect(),
+        b: (0..=255u8).map(|i| i.wrapping_mul(197)).collect(),
+    };
+    let doc = ImageDocument::new(
+        "indexed threshold",
+        7,
+        1,
+        PixelPlane::Color256 {
+            pixels: vec![8, 48, 88, 128, 168, 208, 248],
+            lut: Box::new(lut),
+        },
+    )
+    .unwrap();
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let oracle = JavaOracleBridge::locate_from_repo_root(repo)
+        .unwrap()
+        .run_macro_on_image(
+            &doc,
+            r#"setAutoThreshold("IsoData"); getThreshold(l,u);
+               print("LEVELS "+l+" "+u); setOption("BlackBackground",false);
+               run("Convert to Mask");"#,
+        )
+        .unwrap();
+    let levels = oracle.stdout.lines().find_map(|line| line.strip_prefix("LEVELS ")).unwrap();
+    let mut expected = levels.split_whitespace().map(|n| n.parse::<f64>().unwrap());
+    let expected = (expected.next().unwrap(), expected.next().unwrap());
+    let id = open_document(&mut app, doc.clone());
+    app.dialogs.threshold_method = "IsoData".into();
+    assert!(app.action_enabled(AppAction::Threshold).is_ok());
+    app.perform(AppAction::Threshold, &ctx);
+    assert!(app.dialogs.show_threshold);
+    render_palette(&ctx, &mut app, vec![]);
+    click_button(&ctx, &mut app, "Reset");
+    assert!(app.session.get_image(id).unwrap().threshold.is_none());
+    click_button(&ctx, &mut app, "Auto");
+    let image = app.session.get_image(id).unwrap();
+    let levels = image.threshold.unwrap();
+    assert_eq!((levels.lower, levels.upper), expected);
+    assert_eq!(image.slices, doc.slices);
+    assert!(!app.session.is_dirty(id));
+    click_button(&ctx, &mut app, "Apply");
+    let actual = app.session.get_image(id).unwrap();
+    let expected = oracle.output_image.unwrap();
+    let PixelPlane::Gray8(pixels) = actual.plane() else {
+        panic!("Apply must convert indexed color to an 8-bit grayscale mask");
+    };
+    let expected_pixels: Vec<u8> = (0..7)
+        .map(|index| expected.plane().sample_f64(index) as u8)
+        .collect();
+    assert_eq!(pixels, &expected_pixels);
+    assert_eq!(actual.current_lut_is_inverted(), expected.current_lut_is_inverted());
+}
+
+#[test]
 fn apply_button_without_threshold_reports_threshold_is_not_set() {
     let ctx = Context::default();
     let mut app = ImageJApp::new();

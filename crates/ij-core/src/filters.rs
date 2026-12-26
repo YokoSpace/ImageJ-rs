@@ -2755,11 +2755,15 @@ impl ImageDocument {
             return self.set_stack_auto_threshold(method, dark_background, histogram_16);
         }
         let (levels, reset_display_range) = match self.plane() {
-            PixelPlane::Gray8(pixels) => {
+            PixelPlane::Gray8(pixels) | PixelPlane::Color256 { pixels, .. } => {
                 if histogram_16 {
                     return Err(CoreError::UnsupportedThresholdOption {
                         option: "16-bit histogram",
-                        pixel_type: "8-bit grayscale",
+                        pixel_type: if matches!(self.plane(), PixelPlane::Color256 { .. }) {
+                            "8-bit color (indexed)"
+                        } else {
+                            "8-bit grayscale"
+                        },
                     });
                 }
                 (
@@ -2778,11 +2782,6 @@ impl ImageDocument {
                         self.auto_threshold_gray16_scaled(pixels, method, dark_background)?;
                     (levels, Some(range))
                 }
-            }
-            PixelPlane::Color256 { .. } => {
-                return Err(CoreError::UnsupportedThreshold {
-                    pixel_type: "8-bit color (indexed)",
-                });
             }
             PixelPlane::Gray32(pixels) => {
                 let (levels, range) =
@@ -3049,12 +3048,12 @@ impl ImageDocument {
             },
         }
         let stats = match self.plane() {
-            PixelPlane::Gray8(_) => {
+            PixelPlane::Gray8(_) | PixelPlane::Color256 { .. } => {
                 // StackStatistics.sum8BitHistograms (StackStatistics.java
                 // 143-177): per-slice 256-bin ROI histograms, summed.
                 let mut histogram = vec![0i64; 256];
                 for slice in &self.slices {
-                    let PixelPlane::Gray8(pixels) = slice else {
+                    let (PixelPlane::Gray8(pixels) | PixelPlane::Color256 { pixels, .. }) = slice else {
                         return Err(CoreError::UnsupportedThreshold {
                             pixel_type: "mixed stack",
                         });
@@ -3192,11 +3191,6 @@ impl ImageDocument {
                     min,
                     max,
                 }
-            }
-            PixelPlane::Color256 { .. } => {
-                return Err(CoreError::UnsupportedThreshold {
-                    pixel_type: "8-bit color (indexed)",
-                });
             }
             PixelPlane::ColorRgb(_) => {
                 return Err(CoreError::UnsupportedThreshold { pixel_type: "RGB" });

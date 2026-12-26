@@ -226,11 +226,11 @@ impl ImageJApp {
             Some("Apply") => {
                 // ThresholdAdjuster.apply rejects an image whose threshold is
                 // not set (ThresholdAdjuster.java 776-782).
+                // The app uses the default binary background preference;
+                // the palette's dark-background checkbox selects a histogram tail.
                 if !has_threshold {
                     self.dialogs.last_error = Some("Threshold is not set".into());
-                } else if let Err(error) =
-                    self.convert_to_mask_active(self.dialogs.threshold_dark_bg)
-                {
+                } else if let Err(error) = self.convert_to_mask_active(false) {
                     self.dialogs.last_error = Some(error.to_string());
                 }
             }

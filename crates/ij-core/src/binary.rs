@@ -54,10 +54,7 @@ impl ImageDocument {
     /// `black_background` (ImageJ's `Prefs.blackBackground`) only inverts the
     /// display LUT in this Java path; the stored pixel values are
     /// 255 (inside the threshold bounds) and 0 (outside) for both settings.
-    /// The model has no LUT state, so the flag is accepted for API shape but
-    /// cannot change pixels; the oracle pairs in
-    /// `parity_convert_to_mask_gray8_ignores_black_background_flag_like_java`
-    /// pin both behaviours.
+    /// Indexed color sources also replace their palette with a grayscale LUT.
     ///
     /// Gray16/Gray32 sources become Gray8 (`applyShortOrFloatThreshold`), and
     /// the threshold state ends as `None`: ImageJ resets the threshold and
@@ -66,7 +63,6 @@ impl ImageDocument {
     /// 262-266), which this model cannot represent (same documented
     /// `lutUpdateMode` limitation as the filters module).
     pub fn apply_threshold(&mut self, black_background: bool) -> Result<(), CoreError> {
-        let _ = black_background;
         // Single image only: the stack path (`convertStack`) is P3.3b.
         if self.slices.len() > 1 {
             return Err(CoreError::UnsupportedThresholdStack {
@@ -74,6 +70,7 @@ impl ImageDocument {
             });
         }
         let plane = self.slices[0].clone();
+        let indexed = matches!(plane, PixelPlane::Color256 { .. });
         // imp.deleteRoi() (Thresholder.java 152): Make Binary and Convert to
         // Mask drop the selection before computing the mask. The session
         // layer saves it to previous_roi first, like ImagePlus.deleteRoi's
@@ -84,16 +81,13 @@ impl ImageDocument {
         let converted = !matches!(plane, PixelPlane::Gray8(_));
         let display_range = self.display_range;
         let mask = match plane {
-            PixelPlane::Gray8(pixels) => gray8_mask(&pixels, self.threshold),
+            PixelPlane::Gray8(pixels) | PixelPlane::Color256 { pixels, .. } => {
+                gray8_mask(&pixels, self.threshold)
+            }
             PixelPlane::Gray16(pixels) => {
                 gray16_mask(&pixels, self.threshold, display_range)
             }
             PixelPlane::Gray32(pixels) => gray32_mask(&pixels, self.threshold, display_range),
-            PixelPlane::Color256 { .. } => {
-                return Err(CoreError::UnsupportedThreshold {
-                    pixel_type: "8-bit color (indexed)",
-                });
-            }
             PixelPlane::ColorRgb(_) => {
                 return Err(CoreError::UnsupportedThreshold { pixel_type: "RGB" });
             }
@@ -101,6 +95,18 @@ impl ImageDocument {
         // Undo.setup(Undo.TRANSFORM, imp) before the conversion
         // (Thresholder.java 39).
         self.save_snapshot();
+        if indexed {
+            // Thresholder.java 227-249 replaces the indexed color model with
+            // a binary display LUT. Preserve the source display state for Undo.
+            self.snapshot_lut = Some(crate::DisplayLutSnapshot {
+                display_lut: self.display_lut.take(),
+                byte_lut_range: self.byte_lut_range.take(),
+            });
+            self.snapshot_display_range = Some(self.display_range);
+            self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
+            self.byte_lut_unscaled = false;
+            self.display_lut = (!black_background).then(|| crate::Lut256::default().inverted());
+        }
         self.slices[0] = mask;
         // ip.resetThreshold() (Thresholder.java 266): the active threshold is
         // cleared; the invisible 255-255 bilevel threshold set afterwards is

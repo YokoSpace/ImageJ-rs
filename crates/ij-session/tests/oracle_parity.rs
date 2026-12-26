@@ -8728,44 +8728,29 @@ fn auto_threshold_rejects_unimplemented_methods() {
 }
 
 #[test]
-fn auto_threshold_rejects_unsupported_pixel_types() {
-    let cases: [(ImageDocument, &str); 2] = [
-        (
-            ImageDocument::new(
-                "c.tif",
-                4,
-                4,
-                PixelPlane::Color256 {
-                    pixels: vec![1u8; 16],
-                    lut: Box::default(),
-                },
-            )
-            .unwrap(),
-            "8-bit color",
-        ),
-        (
-            ImageDocument::new("rgb.tif", 4, 4, PixelPlane::ColorRgb(vec![0u32; 16])).unwrap(),
-            "RGB",
-        ),
-    ];
-    for (index, (doc, expected)) in cases.into_iter().enumerate() {
-        let path = temp_tiff(&format!("auto_threshold_unsupported_{index}.tif"));
-        save_tiff(&path, &doc).unwrap();
-        let mut session = Session::new();
-        session.dispatch(Command::OpenTiff { path }).unwrap();
-        let error = session
-            .dispatch(Command::AutoThreshold {
-                method: "Otsu".into(),
-                dark_background: false,
-                histogram_16: false,
-                stack: false,
+fn auto_threshold_rejects_rgb() {
+    let doc = ImageDocument::new("rgb.tif", 4, 4, PixelPlane::ColorRgb(vec![0u32; 16])).unwrap();
+    let path = temp_tiff("auto_threshold_unsupported_rgb.tif");
+    save_tiff(&path, &doc).unwrap();
+    let mut session = Session::new();
+    session.dispatch(Command::OpenTiff { path }).unwrap();
+    let error = session
+        .dispatch(Command::AutoThreshold {
+            method: "Otsu".into(),
+            dark_background: false,
+            histogram_16: false,
+            stack: false,
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ij_session::SessionError::Core(ij_core::CoreError::UnsupportedThreshold {
+                pixel_type: "RGB"
             })
-            .unwrap_err();
-        assert!(
-            error.to_string().contains(expected),
-            "unexpected error for {expected}: {error}"
-        );
-    }
+        ),
+        "unexpected RGB error: {error}"
+    );
 }
 
 #[test]
@@ -28209,6 +28194,57 @@ fn parity_inverted_lut_auto_threshold_uses_the_opposite_histogram_tail() {
             }
             session.dispatch(Command::ResetThreshold).unwrap();
         }
+    }
+}
+
+#[test]
+fn parity_indexed_auto_threshold_matches_java_for_slice_and_stack() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let lut = Lut256 {
+        r: (0..=255u8).map(|i| i.wrapping_mul(37)).collect(),
+        g: (0..=255u8).map(|i| i.wrapping_mul(107)).collect(),
+        b: (0..=255u8).map(|i| i.wrapping_mul(197)).collect(),
+    };
+    let planes = [
+        vec![8, 48, 88, 128, 168, 208, 248],
+        vec![4, 6, 8, 10, 14, 20, 34],
+    ]
+    .map(|pixels| PixelPlane::Color256 {
+        pixels,
+        lut: Box::new(lut.clone()),
+    });
+    let doc = ImageDocument::new_stack("Indexed threshold", 7, 1, planes.to_vec()).unwrap();
+    let path = temp_tiff("auto_threshold_indexed.tif");
+    save_tiff(&path, &doc).unwrap();
+    for (options, dark_background, stack) in [
+        ("IsoData", false, false),
+        ("IsoData dark", true, false),
+        ("IsoData stack", false, true),
+        ("IsoData dark stack", true, true),
+    ] {
+        let (lower, upper, _, _, _) = oracle_auto_threshold_levels(&bridge, &doc, "", options);
+        let mut session = Session::new();
+        session.dispatch(Command::OpenTiff { path: path.clone() }).unwrap();
+        let id = session.active_image_id().unwrap();
+        assert_eq!(session.active_doc().unwrap().slices, doc.slices);
+        session.dispatch(Command::AutoThreshold {
+            method: "IsoData".into(),
+            dark_background,
+            histogram_16: false,
+            stack,
+        })
+        .unwrap();
+        let actual = session.active_doc().unwrap();
+        let levels = actual.threshold.unwrap();
+        assert_eq!((levels.lower, levels.upper), (lower, upper), "{options}");
+        assert_eq!(actual.slices, doc.slices, "{options}");
+        assert!(!session.is_dirty(id), "{options}");
+        assert_eq!(
+            session.macro_recorder.last().unwrap(),
+            &format!("setAutoThreshold(\"{options}\");")
+        );
+        session.dispatch(Command::ResetThreshold).unwrap();
+        assert!(session.active_doc().unwrap().threshold.is_none());
     }
 }
 
