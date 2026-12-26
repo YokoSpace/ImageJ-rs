@@ -308,6 +308,8 @@ pub struct DialogState {
     pub new_image_defaults: NewImageDefaults,
     pub math: Option<MathDialog>,
     pub math_defaults: MathDefaults,
+    pub maxima: Option<MaximaDialog>,
+    pub maxima_defaults: Option<(ij_session::MaximaOptions, ij_session::MaximaOutput)>,
     pub enhance: Option<(ImageId, ij_core::enhance::EnhanceOptions)>,
     pub enhance_defaults: ij_core::enhance::EnhanceOptions,
     pub stack_axis: Option<StackAxisDialog>,
@@ -381,6 +383,8 @@ impl DialogState {
             new_image_defaults: NewImageDefaults::default(),
             math: None,
             math_defaults: MathDefaults::default(),
+            maxima: None,
+            maxima_defaults: None,
             enhance: None,
             enhance_defaults: Default::default(),
             stack_axis: None,
@@ -699,4 +703,15 @@ impl Default for ParticleDialog {
         Self { open: false, options: Default::default(), clear_results: false,
             add_to_manager: false, display_results: true, summarize: false }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct MaximaDialog {
+    pub source: ImageId,
+    pub options: ij_session::MaximaOptions,
+    pub output: ij_session::MaximaOutput,
+    pub preview: bool,
+    pub(crate) previous: Option<ij_session::MaximaOptions>,
+    pub(crate) original_roi: Option<ij_core::Roi>,
+    pub(crate) count: usize,
 }

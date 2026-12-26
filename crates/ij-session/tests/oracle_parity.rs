@@ -30815,6 +30815,109 @@ fn parity_enhance_equalize_float_message_and_normalize_range() {
 }
 
 #[test]
+fn maximum_finder_results_match_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (row, p, flags) in [
+        ("0,9,9,0,0", 0, ""),
+        ("0,9,0,9,0", 0, ""),
+        ("0,9,6,8,0", 1, ""),
+        ("0,9,6,8,0", 2, ""),
+        ("8,9,0,0,0", 1, "exclude"),
+        ("8,9,0,0,0", 1, "strict exclude"),
+        ("0,9,0,8,0", 0, "above"),
+        ("0,9,NaN,8,0", 1, ""),
+        ("9,1,9,2,9", 0, "light"),
+        ("9,1,9,2,9", 0, "invert"),
+        ("0,9,0,8,0", 9, "strict"),
+        ("0,9,0,8,0", 0, "invert light"),
+    ] {
+        let float = row.contains("NaN");
+        let depth = if float { 32 } else { 8 };
+        let setup = if flags.contains("invert") {
+            r#"run("Invert LUT");"#
+        } else if flags == "above" {
+            "setThreshold(9,255);"
+        } else {
+            ""
+        };
+        let opts = flags.replace("invert", "");
+        let java = bridge
+            .eval_macro(&format!(
+                r#"newImage("F","{depth}-bit black",5,3,1);
+ a=newArray({row}); for(i=0;i<5;i++) setPixel(i,1,a[i]); {setup}
+ run("Find Maxima...", "prominence={p} {opts} output=List");
+ s=""; for(i=0;i<nResults;i++) s+=d2s(getResult("X",i),0)+","+d2s(getResult("Y",i),0)+"|";
+ print("POINTS="+s);"#
+            ))
+            .unwrap();
+        let expected = practical_workflow_field(&java.stdout, "POINTS=");
+        let mut pixels = vec![0f32; 15];
+        for (i, v) in row.split(',').enumerate() {
+            pixels[i + 5] = v.parse().unwrap();
+        }
+        let plane = if float {
+            PixelPlane::Gray32(pixels)
+        } else {
+            PixelPlane::Gray8(pixels.iter().map(|&v| v as u8).collect())
+        };
+        let mut doc = ImageDocument::new("F", 5, 3, plane).unwrap();
+        if flags.contains("invert") {
+            doc.invert_lut().unwrap();
+        }
+        if flags == "above" {
+            doc.threshold = Some(ThresholdLevels {
+                lower: 9.,
+                upper: 255.,
+            });
+        }
+        let mut session = Session::new();
+        session.insert_doc(doc);
+        let options = ij_session::MaximaOptions {
+            prominence: p as f64,
+            strict: flags.contains("strict"),
+            exclude_edges: flags.contains("exclude"),
+            above_threshold: flags == "above",
+            light_background: flags.contains("light"),
+        };
+        session
+            .dispatch(Command::FindMaxima {
+                options,
+                output: ij_session::MaximaOutput::List,
+            })
+            .unwrap();
+        let actual: String = session
+            .results
+            .rows
+            .iter()
+            .map(|r| {
+                let c = r.cells.as_ref().unwrap();
+                format!("{},{}|", c[6].unwrap(), c[7].unwrap())
+            })
+            .collect();
+        assert_eq!(actual, expected, "{row} {p} {flags}");
+        session
+            .dispatch(Command::FindMaxima {
+                options,
+                output: ij_session::MaximaOutput::Count,
+            })
+            .unwrap();
+        let count = expected.matches('|').count();
+        assert_eq!(session.results.rows.len(), count + 1);
+        assert_eq!(
+            session.results.rows[count].cells.as_ref().unwrap()[39],
+            Some(count as f64)
+        );
+        assert!(session
+            .results
+            .to_tsv()
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with("Count"));
+    }
+}
+
+#[test]
 fn parity_text_image() {
     let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -31002,4 +31105,380 @@ fn rgb_background_brightness_and_separate_parity() {
     for flags in 0..32 {
         background_case(24, 12.5, flags, flags == 26);
     }
+}
+
+#[test]
+fn maximum_finder_selection_matches_java() {
+    use ij_session::{MaximaOptions, MaximaOutput};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let java = bridge
+        .eval_macro(
+            r#"newImage("F","16-bit black",7,5,1);
+ for(y=1;y<=3;y++){setPixel(1,y,900);setPixel(5,y,900);}
+ makeRectangle(1,0,5,5);
+ run("Find Maxima...", "prominence=1 exclude output=[Point Selection]");
+ getSelectionCoordinates(xx,yy);
+ s=""; for(i=0;i<xx.length;i++) s+=d2s(xx[i],0)+","+d2s(yy[i],0)+"|";
+ print("POINTS="+s);"#,
+        )
+        .unwrap();
+    let mut values = vec![0; 35];
+    for y in 1..=3 {
+        values[7 * y + 1] = 900;
+        values[7 * y + 5] = 900;
+    }
+    let mut doc = ImageDocument::new("F", 7, 5, PixelPlane::Gray16(values)).unwrap();
+    doc.roi = Some(Roi::Rect(RectRoi {
+        x: 1,
+        y: 0,
+        width: 5,
+        height: 5,
+    }));
+    let mut session = Session::new();
+    session.insert_doc(doc);
+    session
+        .dispatch(Command::FindMaxima {
+            options: MaximaOptions {
+                prominence: 1.,
+                exclude_edges: true,
+                ..Default::default()
+            },
+            output: MaximaOutput::PointSelection,
+        })
+        .unwrap();
+    let Some(Roi::Point(selection)) = &session.active_doc().unwrap().roi else {
+        panic!("missing selection")
+    };
+    let actual: String = selection
+        .points
+        .iter()
+        .map(|(x, y)| format!("{x},{y}|"))
+        .collect();
+    assert_eq!(actual, practical_workflow_field(&java.stdout, "POINTS="));
+}
+
+#[test]
+fn maximum_finder_single_points_match_java() {
+    compare_maximum_finder_mask(ij_session::MaximaOutput::SinglePoints, "Single Points");
+}
+#[test]
+fn maximum_finder_within_tolerance_matches_java() {
+    compare_maximum_finder_mask(
+        ij_session::MaximaOutput::WithinTolerance,
+        "Maxima Within Tolerance",
+    );
+}
+#[test]
+fn maximum_finder_segmented_particles_match_java() {
+    compare_maximum_finder_mask(ij_session::MaximaOutput::Segmented, "Segmented Particles");
+}
+fn compare_maximum_finder_mask(mode: ij_session::MaximaOutput, label: &str) {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (row, edge) in [("0953580", false), ("9953580", true), ("0937580", false)] {
+        let mut pixels = vec![0u8; 35];
+        for y in 1..4 {
+            for (x, v) in row.bytes().enumerate() {
+                pixels[7 * y + x] = v - b'0';
+            }
+        }
+        let source = ImageDocument::new("F", 7, 5, PixelPlane::Gray8(pixels)).unwrap();
+        let mut s = Session::new();
+        let id = s.insert_doc(source.clone());
+
+        let CommandOutcome::ImageOpened(created) = s
+            .dispatch(Command::FindMaxima {
+                options: ij_session::MaximaOptions {
+                    prominence: 4.,
+                    exclude_edges: edge,
+                    ..Default::default()
+                },
+                output: mode,
+            })
+            .unwrap()
+        else {
+            panic!("no image")
+        };
+        assert_eq!(s.get_image(id).unwrap(), &source);
+        let result = s.get_image(created).unwrap();
+        let PixelPlane::Gray8(values) = result.plane() else {
+            panic!()
+        };
+        let actual: String = values
+            .iter()
+            .map(|v| match v {
+                0 => '0',
+                255 => '1',
+                _ => panic!(),
+            })
+            .collect();
+        if mode == ij_session::MaximaOutput::Segmented && row == "0953580" {
+            assert_eq!(actual, "1110111".repeat(5));
+        }
+        let flag = if edge { "exclude" } else { "" };
+        let java = bridge
+            .eval_macro(&format!(
+                r#"newImage("F","8-bit black",7,5,1);
+for(y=1;y<=3;y++)for(x=0;x<7;x++)setPixel(x,y,parseInt(substring("{row}",x,x+1)));
+run("Find Maxima...", "prominence=4 {flag} output=[{label}]");
+s="";for(y=0;y<5;y++)for(x=0;x<7;x++)s+=d2s(getPixel(x,y)/255,0);
+print("MASK="+s);print("TITLE="+getTitle());"#
+            ))
+            .unwrap();
+        assert_eq!(
+            actual,
+            practical_workflow_field(&java.stdout, "MASK="),
+            "{mode:?} {row}"
+        );
+        assert_eq!(
+            result.title,
+            practical_workflow_field(&java.stdout, "TITLE=")
+        );
+    }
+}
+
+#[test]
+fn image_sequence_regex_and_hyperstack_names() {
+    use ij_io::sequence::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc = ImageDocument::new_hyperstack(
+        "sample.tif",
+        2,
+        2,
+        vec![PixelPlane::Gray8(vec![1; 4]); 8],
+        2,
+        2,
+        2,
+    )
+    .unwrap();
+    for name in ["img1.tif", "img2.tif", "img10.tif"] {
+        save_tiff(
+            dir.path().join(name),
+            &ImageDocument::new("x", 2, 2, doc.plane().clone()).unwrap(),
+        )
+        .unwrap();
+    }
+    let filter = "(img[12][.])";
+    let java=JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap().eval_macro(&format!(r#"File.openSequence("{}/","filter={filter}");for(i=1;i<=nSlices;i++){{setSlice(i);print("L="+getMetadata("Label"));}}"#,dir.path().display())).unwrap();
+    let imported = open_sequence(
+        dir.path(),
+        &Selection {
+            filter,
+            ..Default::default()
+        },
+        |_, _| true,
+    )
+    .unwrap();
+    assert_eq!(
+        imported.slice_labels.iter().flatten().collect::<Vec<_>>(),
+        java.stdout
+            .lines()
+            .filter_map(|l| l.strip_prefix("L="))
+            .collect::<Vec<_>>()
+    );
+    let opts = Export {
+        format: ij_io::ImageFileFormat::Tiff,
+        name: None,
+        start: 0,
+        digits: 2,
+    };
+    // StackWriter.java:242-263, C advances first. ImageStack.getShortSliceLabel strips three-letter extensions.
+    let names = destinations(dir.path(), &doc, &opts).unwrap();
+    assert_eq!(names[5], dir.path().join("sample_t02_z01_c02.tif"));
+    doc = ImageDocument::new_stack("a.tif", 2, 2, doc.slices).unwrap();
+    doc.slice_labels[0] = Some("x/y.z.png\ninfo".into());
+    doc.slice_labels[1] = Some("other.tiff".into());
+    let names = label_destinations(dir.path(), &doc, &opts).unwrap();
+    assert_eq!(names[0], dir.path().join("x-y.z.tif"));
+    assert_eq!(names[1], dir.path().join("other.tiff"));
+    assert_eq!(names[2], dir.path().join("a02.tif"));
+    doc.slice_labels[2] = doc.slice_labels[1].clone();
+    assert!(label_destinations(dir.path(), &doc, &opts).is_err());
+}
+
+#[test]
+fn image_sequence_java_stackwriter_paths() {
+    use ij_io::sequence::{Export, destinations, label_destinations};
+    let java = run_java_harness(
+        "SequenceWriterProbe",
+        r#"
+import ij.*;
+import ij.plugin.StackWriter;
+import java.nio.file.*;
+public class SequenceWriterProbe {
+    public static void main(String[] args) throws Exception {
+        Path dir = Files.createTempDirectory("ij29");
+        ImagePlus image = IJ.createImage("sample.tif","8-bit black",2,2,8);
+        image.setDimensions(2,2,2);
+        StackWriter.save(image,dir.toString()+"/","format=tiff digits=2");
+        image.setDimensions(1,8,1);
+        image.getStack().setSliceLabel("x/y.z.png\ninfo",1);
+        image.getStack().setSliceLabel("other.tiff",2);
+        StackWriter.save(image,dir.toString()+"/","format=tiff digits=2 use");
+        for (java.io.File file : dir.toFile().listFiles()) {
+            System.out.println("FILE="+file.getName());
+            Files.delete(file.toPath());
+        }
+        Files.delete(dir);
+    }
+}"#,
+    );
+    let root = std::path::Path::new("");
+    let opts = Export {
+        format: ij_io::ImageFileFormat::Tiff,
+        name: None,
+        start: 0,
+        digits: 2,
+    };
+    let hyper = ImageDocument::new_hyperstack(
+        "sample.tif",
+        2,
+        2,
+        vec![PixelPlane::Gray8(vec![0; 4]); 8],
+        2,
+        2,
+        2,
+    )
+    .unwrap();
+    let mut paths = destinations(root, &hyper, &opts).unwrap();
+    let mut stack = ImageDocument::new_stack("sample.tif", 2, 2, hyper.slices).unwrap();
+    stack.slice_labels[0] = Some("x/y.z.png\ninfo".into());
+    stack.slice_labels[1] = Some("other.tiff".into());
+    paths.extend(label_destinations(root, &stack, &opts).unwrap());
+    let mut expected: Vec<_> = java
+        .lines()
+        .filter_map(|line| line.strip_prefix("FILE="))
+        .map(PathBuf::from)
+        .collect();
+    paths.sort();
+    expected.sort();
+    assert_eq!(paths, expected);
+}
+
+#[test]
+fn image_sequence_preserves_first_density_and_exports_each_plane() {
+    use ij_io::sequence::{Export, Selection, open_sequence, save_sequence};
+    let input = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let java_dir = tempfile::tempdir().unwrap();
+    let mut source = ImageDocument::new("img", 2, 2, PixelPlane::Gray8(vec![1, 2, 3, 4])).unwrap();
+    source.calibration.pixel_width = 0.5;
+    source.calibration.pixel_height = 0.5;
+    source.calibration.unit = "µm".into();
+    source.density = Some(ij_core::DensityCalibration {
+        coefficients: vec![2., 3.],
+        unit: "OD".into(),
+        zero_clip: false,
+    });
+    save_tiff(input.path().join("img1.tif"), &source).unwrap();
+    let mut second = source.clone();
+    second.density = None;
+    save_tiff(input.path().join("img2.tif"), &second).unwrap();
+    let probe=r#"
+import ij.*;
+import ij.plugin.*;
+public class SequenceDensityProbe {
+    public static void main(String[] args) {
+        ImagePlus image=FolderOpener.open("INPUT/", "");
+        System.out.println("CAL="+image.getCalibration().getCValue(3)+","+image.getCalibration().pixelDepth);
+        StackWriter.save(image,"OUTPUT/","format=tiff name=plane digits=2");
+    }
+}"#.replace("INPUT",&input.path().display().to_string()).replace("OUTPUT",&java_dir.path().display().to_string());
+    let result = run_java_harness("SequenceDensityProbe", &probe);
+    assert!(result.contains("CAL=11.0,0.5"), "{result}");
+    let stack = open_sequence(input.path(), &Selection::default(), |_, _| true).unwrap();
+    assert_eq!(stack.density, source.density);
+    assert_eq!(stack.calibration.pixel_depth, 0.5);
+    let opts = Export {
+        format: ij_io::ImageFileFormat::Tiff,
+        name: Some("plane"),
+        digits: 2,
+        start: 0,
+    };
+    save_sequence(output.path(), &stack, &opts, false, |_, _| true).unwrap();
+    // Java writes Slice_Label as a TIFF property. Read both outputs with ImageJ.
+    let compare=r#"
+import ij.*;
+import ij.measure.Calibration;
+public class CompareSequenceDensity {
+    public static void main(String[] args) {
+        for (String name : new String[]{"plane00.tif","plane01.tif"}) {
+            for (String dir : new String[]{"JAVA_DIR","RUST_DIR"}) {
+                Calibration cal=IJ.openImage(dir+"/"+name).getCalibration();
+                System.out.println("PLANE="+name+","+cal.getCValue(3)+","+cal.getValueUnit()+","+cal.pixelWidth);
+            }
+        }
+    }
+}"#.replace("JAVA_DIR",&java_dir.path().display().to_string()).replace("RUST_DIR",&output.path().display().to_string());
+    let planes = run_java_harness("CompareSequenceDensity", &compare);
+    for name in ["plane00.tif", "plane01.tif"] {
+        let rust = load_tiff(output.path().join(name)).unwrap();
+        assert_eq!(rust.density, source.density);
+        assert_eq!(
+            planes
+                .lines()
+                .filter(|line| *line == format!("PLANE={name},11.0,OD,0.5"))
+                .count(),
+            2,
+            "{planes}"
+        );
+    }
+}
+
+#[test]
+fn image_sequence_stackwriter_preserves_plane_luts() {
+    use ij_io::sequence::{Export, save_sequence};
+    let java_dir = tempfile::tempdir().unwrap();
+    let rust_dir = tempfile::tempdir().unwrap();
+    let mut doc = ImageDocument::new_stack(
+        "red.tif",
+        2,
+        2,
+        vec![PixelPlane::Gray8(vec![0, 42, 128, 255]); 4],
+    )
+    .unwrap();
+    let display = CompositeDisplay::new(2, doc.display_range, CompositeDisplayMode::Composite);
+    doc.display_lut = Some(display.channels[0].lut.clone());
+    let opts = Export {
+        format: ij_io::ImageFileFormat::Tiff,
+        name: None,
+        start: 0,
+        digits: 2,
+    };
+    save_sequence(rust_dir.path(), &doc, &opts, false, |_, _| true).unwrap();
+    let mut hyper = ImageDocument::new_hyperstack("color.tif", 2, 2, doc.slices, 2, 2, 1).unwrap();
+    hyper.composite_display = Some(display);
+    save_sequence(rust_dir.path(), &hyper, &opts, false, |_, _| true).unwrap();
+    let probe=r#"
+import ij.*;
+import ij.plugin.StackWriter;
+import ij.process.LUT;
+import java.awt.Color;
+import java.io.File;
+public class SequenceLutProbe {
+    public static void main(String[] args) {
+        ImagePlus red=IJ.createImage("red.tif","8-bit black",2,2,4);
+        red.setLut(LUT.createLutFromColor(Color.red));
+        StackWriter.save(red,"JAVA_DIR/","format=tiff digits=2");
+        ImagePlus image=IJ.createImage("color.tif","8-bit black",2,2,4);
+        image.setDimensions(2,2,1);
+        CompositeImage composite=new CompositeImage(image,CompositeImage.COMPOSITE);
+        StackWriter.save(composite,"JAVA_DIR/","format=tiff digits=2");
+        for (File file : new File("JAVA_DIR").listFiles()) {
+            ImagePlus original=IJ.openImage(file.getPath());
+            ImagePlus rust=IJ.openImage("RUST_DIR/"+file.getName());
+            for (int i=0;i<256;i++) {
+                int expected=original.getProcessor().getColorModel().getRGB(i);
+                int actual=rust.getProcessor().getColorModel().getRGB(i);
+                if(expected!=actual) throw new AssertionError(file.getName()+" index "+i+" "+expected+" != "+actual);
+            }
+            System.out.println("MATCH="+file.getName());
+        }
+    }
+}"#.replace("JAVA_DIR",&java_dir.path().display().to_string()).replace("RUST_DIR",&rust_dir.path().display().to_string());
+    let result = run_java_harness("SequenceLutProbe", &probe);
+    assert_eq!(
+        result.lines().filter(|l| l.starts_with("MATCH=")).count(),
+        8,
+        "{result}"
+    );
 }

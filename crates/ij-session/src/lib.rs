@@ -4,6 +4,18 @@ use generated_commands::{COMMAND_SPECS, CommandSpec, ExecutionTier};
 pub use ij_bridge::plugin::{
     PluginBridge, PluginBridgeError, PluginFilterInputError, PluginFilterRequest, PluginFilterRun,
 };
+pub use ij_core::maxima::MaximaOptions;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MaximaOutput {
+    SinglePoints,
+    WithinTolerance,
+    Segmented,
+    PointSelection,
+    Count,
+    List,
+}
+
 use ij_core::{
     default_duplicate_title, display_histogram, CoreError, DisplayRange, ImageDocument,
     MeasurementConfig, MeasurementFlags, MeasurementSummary, NewImageFill, NewImageType,
@@ -661,6 +673,7 @@ pub enum Command {
     Undo,
     /// `Analyze > Set Measurements...` updates session measurement options.
     SetMeasurements { flags: u32, precision: u8 },
+    FindMaxima { options: MaximaOptions, output: MaximaOutput },
     AnalyzeParticles {
         options: ParticleAnalysisOptions,
         clear_results: bool,
@@ -3122,6 +3135,87 @@ impl Session {
                     measurement_macro_options(config)
                 ));
                 Ok(CommandOutcome::Updated)
+            }
+            Command::FindMaxima { options, output } => {
+                let segmented = output == MaximaOutput::Segmented;
+                let mut outcome = CommandOutcome::Updated;
+                let non_area = self.active_doc()?.roi.as_ref().is_some_and(|r| !r.is_area());
+                if non_area || segmented || output == MaximaOutput::PointSelection {
+                    self.save_roi();
+                }
+                if non_area || (segmented && self.active_doc()?.roi.is_some()) {
+                    self.active_doc_mut()?.clear_roi();
+                }
+                let mut detection = options;
+                if segmented {
+                    detection.exclude_edges = false;
+                }
+                let doc = self.active_doc()?;
+                let analysis = doc.find_maxima(detection)?;
+                let points = &analysis.points;
+                let name = match output {
+                    MaximaOutput::SinglePoints | MaximaOutput::WithinTolerance | MaximaOutput::Segmented => {
+                        let mut title = doc.title.clone();
+                        if doc.n_slices > 1 {
+                            title.push_str(&format!("({})", doc.current_slice));
+                        }
+                        title.push_str(if segmented { " Segmented" } else { " Maxima" });
+                        if self.image_id_by_title(&title).is_some() {
+                            let titles: Vec<_> = self.images.values().map(|d| d.title.as_str()).collect();
+                            title = default_duplicate_title(&titles, &title);
+                        }
+                        let pixels = if segmented {
+                            analysis.segmented(doc.width as usize, options.exclude_edges)
+                        } else {
+                            analysis.binary_mask(doc, output == MaximaOutput::WithinTolerance)?
+                        };
+                        let mut result = ImageDocument::new(title, doc.width, doc.height, PixelPlane::Gray8(pixels))?;
+                        result.calibration = doc.calibration.clone();
+                        result.invert_lut()?;
+                        outcome = CommandOutcome::ImageOpened(self.insert_doc(result));
+                        match output {
+                            MaximaOutput::SinglePoints => "[Single Points]",
+                            MaximaOutput::WithinTolerance => "[Maxima Within Tolerance]",
+                            _ => "[Segmented Particles]",
+                        }
+                    }
+                    MaximaOutput::PointSelection => {
+                        if !points.is_empty() {
+                            self.active_doc_mut()?.roi = Some(Roi::Point(PointRoi { points: analysis.points }));
+                        }
+                        "[Point Selection]"
+                    }
+                    MaximaOutput::List => {
+                        self.results.clear();
+                        for &(x, y) in points {
+                            self.results.push_maxima_point(x, y);
+                        }
+                        "List"
+                    }
+                    MaximaOutput::Count => {
+                        let doc = self.active_doc()?;
+                        let label = self.results.config.contains(ij_core::MeasurementFlags::LABELS).then(|| {
+                            let mut text = doc.title.clone();
+                            if doc.slices.len() > 1 {
+                                let label = doc.slice_labels.get(doc.current_slice as usize - 1)
+                                    .and_then(Option::as_deref).and_then(|s| s.lines().next())
+                                    .filter(|s| !s.is_empty()).map(str::to_owned)
+                                    .unwrap_or_else(|| doc.current_slice.to_string());
+                                text.push_str(&format!(":{label}"));
+                            }
+                            text
+                        });
+                        self.results.push_maxima_count(points.len(), label);
+                        "Count"
+                    }
+                };
+                let mut args = format!("prominence={}", options.prominence);
+                for (set, flag) in [(options.strict," strict"), (options.exclude_edges," exclude"),
+                    (options.above_threshold," above"), (options.light_background," light")] {
+                    if set { args.push_str(flag); }
+                }
+                self.macro_recorder.push(format!(r#"run("Find Maxima...", "{args} output={name}");"#));
+                Ok(outcome)
             }
             Command::AnalyzeParticles { options, clear_results, add_to_manager, summarize } => {
                 let image_id = self.active_image.ok_or(SessionError::NoActiveImage)?;

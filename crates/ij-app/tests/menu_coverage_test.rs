@@ -210,10 +210,10 @@ fn file_menu_matches_imagej_save_entries() {
         panic!("Save As must be a submenu");
     };
     let labels: Vec<_> = children.iter().map(|node| node.label).collect();
-    assert_eq!(labels, ["Tiff...", "Gif...", "Jpeg...", "Text Image...", "Raw Data...", "BMP...", "PNG...", "Results..."]);
+    assert_eq!(labels, ["Tiff...", "Gif...", "Jpeg...", "Text Image...", "Raw Data...", "Image Sequence... ", "BMP...", "PNG...", "Results..."]);
     for (child, expected) in children.iter().zip([
         AppAction::SaveAs, AppAction::SaveAsGif, AppAction::SaveAsJpeg,
-        AppAction::SaveAsTextImage, AppAction::SaveAsRaw, AppAction::SaveAsBmp,
+        AppAction::SaveAsTextImage, AppAction::SaveAsRaw, AppAction::SaveSequence, AppAction::SaveAsBmp,
         AppAction::SaveAsPng, AppAction::SaveResults,
     ]) {
         assert!(matches!(child.kind, MenuKind::Item(action) if action == expected));
@@ -243,6 +243,7 @@ fn save_actions_are_enabled_only_when_they_can_run() {
 #[test]
 fn file_format_routes() {
     let nodes = file_menu_nodes();
+    assert_eq!(nodes.iter().filter(|node| node.label == "Import").count(), 1);
     let MenuKind::Submenu(import) = nodes
         .iter()
         .find(|n| n.label == "Import")
@@ -251,8 +252,10 @@ fn file_format_routes() {
     else {
         panic!()
     };
-    assert!(import.iter().any(|n| n.label == "Raw..."));
-    assert!(import.iter().any(|n| n.label.trim() == "Text Image..."));
+    assert_eq!(
+        import.iter().map(|node| node.label.trim()).collect::<Vec<_>>(),
+        ["Image Sequence...", "Raw...", "Text Image..."],
+    );
 
     let mut app = ImageJApp::new();
     for action in [AppAction::ImportRaw, AppAction::ImportTextImage] {

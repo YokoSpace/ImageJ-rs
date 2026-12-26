@@ -10,6 +10,7 @@ pub mod fft;
 pub mod filters;
 pub mod histogram;
 pub mod math;
+pub mod maxima;
 pub mod new_image;
 pub mod particles;
 pub mod stack_convert;
@@ -6331,7 +6332,7 @@ impl Default for ResultsTable {
 /// `ResultsTable.defaultHeadings` (ResultsTable.java 42-45) plus the
 /// dynamically allocated `Length` column at index 38. `Angle` reserves index
 /// 17, so it precedes `Length` in every table that has both.
-pub const RESULT_HEADINGS: [&str; 39] = [
+pub const RESULT_HEADINGS: [&str; 40] = [
     "Area",
     "Mean",
     "StdDev",
@@ -6371,6 +6372,7 @@ pub const RESULT_HEADINGS: [&str; 39] = [
     "MinThr",
     "MaxThr",
     "Length",
+    "Count",
 ];
 
 const COLUMN_ANGLE: usize = 17;
@@ -6416,6 +6418,30 @@ impl ResultsTable {
             table.push(row);
         }
         table
+    }
+
+    pub fn push_maxima_point(&mut self, x: i32, y: i32) {
+        self.push_maxima_row(&[(COLUMN_X, x as f64), (COLUMN_Y, y as f64)], None);
+    }
+
+    pub fn push_maxima_count(&mut self, count: usize, label: Option<String>) {
+        self.push_maxima_row(&[(39, count as f64)], label);
+    }
+
+    fn push_maxima_row(&mut self, values: &[(usize, f64)], label: Option<String>) {
+        let mut cells = vec![None; RESULT_HEADING_COUNT];
+        for &(column, value) in values {
+            cells[column] = Some(value);
+        }
+        self.row_labels |= label.is_some();
+        self.push(MeasurementSummary {
+            cells: Some(cells),
+            label: label.unwrap_or_default(),
+            ..MeasurementSummary::default()
+        });
+        for &(column, _) in values {
+            self.column_state_mut(column).as_mut().unwrap().kept = true;
+        }
     }
 
     /// Appends a measurement row the way `Analyzer.saveResults` does: the row
@@ -6949,10 +6975,10 @@ impl MeasurementSummary {
     /// headings. Unwritten cells stay `None` and render as the zero that
     /// `ResultsTable.addValue` would leave in an all-zero column
     /// (ResultsTable.java 205-213, 720-731).
-    fn table_cells(&self, config: MeasurementConfig) -> [Option<f64>; 39] {
-        let mut cells = [None; 39];
+    fn table_cells(&self, config: MeasurementConfig) -> [Option<f64>; RESULT_HEADING_COUNT] {
+        let mut cells = [None; RESULT_HEADING_COUNT];
         if let Some(stored) = &self.cells {
-            for (column, value) in stored.iter().enumerate().take(39) {
+            for (column, value) in stored.iter().enumerate().take(RESULT_HEADING_COUNT) {
                 cells[column] = *value;
             }
             return cells;
@@ -6960,7 +6986,7 @@ impl MeasurementSummary {
         if let Some(summary) = &self.summary {
             // Summary rows carry the cells `ResultsTable.setValue` wrote, so
             // they do not depend on the current measurement options.
-            for (column, value) in summary.cells.iter().enumerate().take(39) {
+            for (column, value) in summary.cells.iter().enumerate().take(RESULT_HEADING_COUNT) {
                 cells[column] = *value;
             }
             return cells;

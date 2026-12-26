@@ -13,6 +13,8 @@ pub enum AppAction {
     SaveAsRaw,
     SaveAsTextImage,
     SaveAsGif,
+    ImportSequence,
+    SaveSequence,
     /// `File > Save` (`Cmd+S`). `FileSaver.save()` re-saves a document that
     /// already has a path and otherwise opens the Save As dialog
     /// (original_imagej/ij/plugin/Commands.java 58-69).
@@ -76,6 +78,7 @@ pub enum AppAction {
     Fft,
     InverseFft,
     FindEdges,
+    FindMaxima,
     EnhanceContrast,
     GaussianBlur,
     Median,
@@ -201,17 +204,20 @@ const FILE_SAVE_AS: &[MenuNode] = &[
     item("Jpeg...", None, AppAction::SaveAsJpeg),
     item("Text Image...", None, AppAction::SaveAsTextImage),
     item("Raw Data...", None, AppAction::SaveAsRaw),
+    item("Image Sequence... ", None, AppAction::SaveSequence),
     item("BMP...", None, AppAction::SaveAsBmp),
     item("PNG...", None, AppAction::SaveAsPng),
     item("Results...", None, AppAction::SaveResults),
 ];
 const FILE_IMPORT: &[MenuNode] = &[
+    item("Image Sequence...", None, AppAction::ImportSequence),
     item("Raw...", None, AppAction::ImportRaw),
     item("Text Image... ", None, AppAction::ImportTextImage),
 ];
 const FILE_MENU: &[MenuNode] = &[
     submenu("New", FILE_NEW),
     item("Open...", None, AppAction::OpenTiff),
+    submenu("Import", FILE_IMPORT),
     SEPARATOR,
     item("Close", Some("W"), AppAction::Close),
     item("Close All", Some("Shift+W"), AppAction::CloseAll),
@@ -219,7 +225,6 @@ const FILE_MENU: &[MenuNode] = &[
     submenu("Save As", FILE_SAVE_AS),
     SEPARATOR,
     item("Revert", None, AppAction::Revert),
-    submenu("Import", FILE_IMPORT),
     unsupported("Page Setup...", None),
     unsupported("Print...", None),
     SEPARATOR,
@@ -337,6 +342,7 @@ const PROCESS_MENU: &[MenuNode] = &[
     item("Smooth", None, AppAction::Smooth),
     item("Sharpen", None, AppAction::Sharpen),
     item("Find Edges", None, AppAction::FindEdges),
+    item("Find Maxima...", None, AppAction::FindMaxima),
     item("Enhance Contrast...", None, AppAction::EnhanceContrast),
     SEPARATOR,
     submenu("Filters", PROCESS_FILTERS),
@@ -571,7 +577,7 @@ impl ImageJApp {
             }
             // Set Measurements is a user-option dialog, not an image command:
             // ImageJ's Analyze menu enables it with no image open.
-            NewImage | NewRamp | OpenTiff | ImportRaw | ImportTextImage | Quit | MacroEditor
+            NewImage | NewRamp | OpenTiff | ImportRaw | ImportTextImage | ImportSequence | Quit | MacroEditor
             | InstalledPlugins | ToggleResults | About
             | SetMeasurements | ChannelsTool | RoiManager => Ok(()),
             SaveResults | ClearResults | Summarize => {
@@ -681,6 +687,7 @@ impl ImageJApp {
                     // Thresholder.applyThreshold rejects RGB/indexed images;
                     // stacks run the "Convert Stack to Binary" dialog
                     // (Thresholder.java 54-147).
+                    SaveSequence if doc.slices.len()<2 => Err("This command requires a stack.".into()),
                     MakeBinary | ConvertToMask => match doc.plane() {
                         PixelPlane::Gray8(_) | PixelPlane::Gray16(_) | PixelPlane::Gray32(_) => Ok(()),
                         _ => Err("Binary conversion requires a grayscale image".into()),
@@ -732,6 +739,7 @@ impl ImageJApp {
                     let _ = self.save_active_text_image(path);
                 }
             }
+            ImportSequence | SaveSequence => self.open_sequence_dialog(action == SaveSequence),
             OpenTiff => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Image", &["tif", "tiff", "png", "bmp", "gif", "jpg", "jpeg"])
@@ -962,6 +970,7 @@ impl ImageJApp {
             Sharpen => {
                 let _ = self.sharpen_active();
             }
+            FindMaxima => self.open_maxima_dialog(),
             EnhanceContrast => self.open_enhance_dialog(),
             Fft | InverseFft => {
                 let (command, label) = if matches!(action, Fft) {

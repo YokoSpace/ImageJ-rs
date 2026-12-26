@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 
 mod adjust_dialogs;
 pub mod calibrate;
+mod sequence_dialog;
+pub use sequence_dialog::SequenceDialog;
 mod transform_dialogs;
 pub use adjust_dialogs::PendingStackBinaryDialog;
 mod close_guard;
@@ -48,6 +50,7 @@ mod plugin_ops;
 mod plugins_ui;
 mod shortcuts;
 mod enhance_dialog;
+mod maxima_dialog;
 mod stack_axis_dialog;
 mod stack_convert_dialog;
 mod zproject_dialog;
@@ -180,6 +183,8 @@ pub struct AnimationState {
 
 pub struct ImageJApp {
     pub macro_editor: MacroEditor,
+    pub sequence: Option<SequenceDialog>,
+    sequence_job: Option<sequence_dialog::Job>,
     pub text_selection: Option<(ImageId, i32, i32, String, ij_core::RectRoi)>,
     pub(crate) raw_dialog: Option<(PathBuf, ij_io::RawOptions)>,
     pub session: Session,
@@ -250,6 +255,8 @@ impl ImageJApp {
             macro_editor: MacroEditor::default(),
             raw_dialog: None,
             session: Session::new(),
+            sequence: None,
+            sequence_job: None,
             active_tool: Tool::Rectangle,
             status_message: "ImageJ 1.54u ready".to_string(),
             last_status_pixel: None,

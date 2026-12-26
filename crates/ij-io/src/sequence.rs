@@ -53,6 +53,15 @@ pub fn open_sequence(
     options: &Selection<'_>,
     mut progress: impl FnMut(usize, usize) -> bool,
 ) -> Result<ImageDocument, IoError> {
+    // FolderOpener.java:657-665,689-697 uses replaceAll and tests for a shorter name.
+    let pattern = options
+        .filter
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'));
+    let regex = pattern
+        .map(fancy_regex::Regex::new)
+        .transpose()
+        .map_err(|e| IoError::InvalidImage(e.to_string()))?;
     let mut names = Vec::new();
     let mut widths = Vec::new();
     for entry in fs::read_dir(dir)? {
@@ -60,11 +69,26 @@ pub fn open_sequence(
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if name.starts_with('.')
-            || !entry.file_type()?.is_file()
-            || (options.filter != "*" && !name.contains(options.filter))
-        {
+        if name.starts_with('.') || !entry.file_type()?.is_file() {
             continue;
+        }
+        let literal = pattern.unwrap_or(options.filter);
+        if options.filter != "*" && !name.contains(literal) {
+            let Some(re) = &regex else { continue };
+            let mut matched = false;
+            for hit in re.find_iter(&name) {
+                if !hit
+                    .map_err(|e| IoError::InvalidImage(e.to_string()))?
+                    .as_str()
+                    .is_empty()
+                {
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched {
+                continue;
+            }
         }
         let Some((_, ext)) = name.rsplit_once('.') else {
             continue;
@@ -99,21 +123,23 @@ pub fn open_sequence(
     let mut planes = Vec::new();
     let mut labels = Vec::new();
     let mut template = None;
+    let mut same_width = true;
+    let mut density = None;
     let mut accepted = 0;
     for name in files {
         check_progress(progress(accepted, limit))?;
         let mut image = load_image(dir.join(&name))?;
-        let (width, height, depth, _) = *template.get_or_insert_with(|| {
-            (
-                image.width,
-                image.height,
-                probe_depth.unwrap_or_else(|| image.plane().bit_depth()),
-                image.calibration.clone(),
-            )
+        let (width, height, depth, ref cal) = *template.get_or_insert_with(|| {
+            let depth = probe_depth.unwrap_or_else(|| image.plane().bit_depth());
+            if depth == image.plane().bit_depth() && matches!(depth, 8 | 16) {
+                density = image.density.clone();
+            }
+            (image.width, image.height, depth, image.calibration.clone())
         });
         if (width, height) != (image.width, image.height) {
             continue;
         }
+        same_width &= (image.calibration.pixel_width - cal.pixel_width).abs() <= 1e-10;
         if image.plane().bit_depth() != depth {
             match depth {
                 8 => image.convert_to_8bit(),
@@ -135,8 +161,14 @@ pub fn open_sequence(
                 format!("{name}:{suffix}")
             } else {
                 image
-                    .slice_label_property
-                    .clone()
+                    .slice_labels
+                    .first()
+                    .cloned()
+                    .flatten()
+                    .filter(|label| {
+                        !label.starts_with("Software") && !label.starts_with("ImageDescription")
+                    })
+                    .or_else(|| image.slice_label_property.clone())
                     .unwrap_or_else(|| name.clone())
             };
             labels.push(Some(label));
@@ -156,7 +188,14 @@ pub fn open_sequence(
         planes,
     )?;
     stack.slice_labels = labels;
-    stack.calibration = calibration;
+    // FolderOpener.java:400-408 derives missing Z spacing from the first pixel width.
+    if same_width {
+        stack.calibration = calibration;
+        if stack.calibration.pixel_depth == 1.0 {
+            stack.calibration.pixel_depth = stack.calibration.pixel_width;
+        }
+        stack.density = density;
+    }
     Ok(stack)
 }
 
@@ -172,17 +211,60 @@ pub fn destinations(
     doc: &ImageDocument,
     options: &Export<'_>,
 ) -> Result<Vec<PathBuf>, IoError> {
+    plan(dir, doc, options, false)
+}
+
+pub fn label_destinations(
+    dir: &Path,
+    doc: &ImageDocument,
+    options: &Export<'_>,
+) -> Result<Vec<PathBuf>, IoError> {
+    plan(dir, doc, options, true)
+}
+
+fn short_label(label: &str) -> Option<String> {
+    let first = label.split_once('\n').map_or(label, |p| p.0);
+    if first.is_empty() {
+        return None;
+    }
+    let mut chars: Vec<_> = first.chars().collect();
+    let n = chars.len();
+    if n > 4 && chars[n - 4] == '.' && !chars[n - 1].is_numeric() {
+        chars.truncate(n - 4);
+    }
+    Some(
+        chars
+            .into_iter()
+            .take(111)
+            .collect::<String>()
+            .replace('/', "-"),
+    )
+}
+
+fn plan(
+    dir: &Path,
+    doc: &ImageDocument,
+    options: &Export<'_>,
+    labels: bool,
+) -> Result<Vec<PathBuf>, IoError> {
+    let hyper = doc.is_hyperstack();
+    if hyper && labels {
+        return Err(IoError::InvalidImage(
+            "Hyperstacks require axis numbering".into(),
+        ));
+    }
     let name = options
         .name
         .unwrap_or_else(|| doc.title.rsplit_once('.').map_or(&doc.title, |p| p.0));
     let digits = options.digits.clamp(1, 8);
     let capacity = 10usize.pow(digits as u32);
     if name.contains(['/', '\\', '\0'])
-        || doc.slices.len() > capacity
-        || options
-            .start
-            .checked_add(doc.slices.len())
-            .is_none_or(|n| n > i32::MAX as usize + 1)
+        || (!hyper && !labels && doc.slices.len() > capacity)
+        || !hyper
+            && options
+                .start
+                .checked_add(doc.slices.len())
+                .is_none_or(|n| n > i32::MAX as usize + 1)
     {
         return Err(IoError::InvalidImage(
             "invalid sequence name or numbering".into(),
@@ -195,12 +277,49 @@ pub fn destinations(
         ImageFileFormat::Bmp => "bmp",
         ImageFileFormat::Gif => "gif",
     };
-    Ok((0..doc.slices.len())
-        .map(|i| {
-            let number = (options.start + i) % capacity;
-            dir.join(format!("{name}{number:0digits$}.{ext}"))
-        })
-        .collect())
+    let mut seen = std::collections::HashSet::new();
+    let mut paths = Vec::new();
+    for i in 0..doc.slices.len() {
+        let label = if labels {
+            doc.slice_labels
+                .get(i)
+                .and_then(Option::as_deref)
+                .and_then(short_label)
+        } else {
+            None
+        };
+        let file = if let Some(label) = label {
+            if ext == "tif" && label.to_ascii_lowercase().ends_with(".tiff") {
+                label
+            } else {
+                format!("{label}.{ext}")
+            }
+        } else if hyper {
+            let [c, z, t] = doc.convert_index_to_position((i + 1) as i32)?;
+            let mut file = name.to_owned();
+            for (axis, count, pos) in [
+                ('t', doc.n_frames, t),
+                ('z', doc.n_slices, z),
+                ('c', doc.n_channels, c),
+            ] {
+                if count > 1 {
+                    let n = pos as usize % capacity;
+                    file.push_str(&format!("_{axis}{n:0digits$}"));
+                }
+            }
+            format!("{file}.{ext}")
+        } else {
+            let n = (options.start + i) % capacity;
+            format!("{name}{n:0digits$}.{ext}")
+        };
+        if file.contains(['\\', '\0']) || !seen.insert(file.to_lowercase()) {
+            return Err(IoError::InvalidImage(format!(
+                "Duplicate or invalid sequence filename: {file}"
+            )));
+        }
+        paths.push(dir.join(file));
+    }
+    Ok(paths)
 }
 
 /// Unlike StackWriter.java:150-162, preflight every file and permit cancellation
@@ -210,9 +329,20 @@ pub fn save_sequence(
     doc: &ImageDocument,
     options: &Export<'_>,
     overwrite: bool,
+    progress: impl FnMut(usize, usize) -> bool,
+) -> Result<(), IoError> {
+    save_with_labels(dir, doc, options, false, overwrite, progress)
+}
+
+pub fn save_with_labels(
+    dir: &Path,
+    doc: &ImageDocument,
+    options: &Export<'_>,
+    labels: bool,
+    overwrite: bool,
     mut progress: impl FnMut(usize, usize) -> bool,
 ) -> Result<(), IoError> {
-    let paths = destinations(dir, doc, options)?;
+    let paths = plan(dir, doc, options, labels)?;
     for path in &paths {
         match path.symlink_metadata() {
             Ok(meta) if !overwrite || !meta.is_file() => {
@@ -233,7 +363,19 @@ pub fn save_sequence(
         let mut image =
             ImageDocument::new(&doc.title, doc.width, doc.height, doc.slices[i].clone())?;
         image.calibration = doc.calibration.clone();
-        image.display_range = doc.display_range;
+        image.density = doc.density.clone();
+        // StackWriter.java:119-123 cycles channel LUTs independently of the active slice.
+        let channel = doc
+            .composite_display
+            .as_ref()
+            .filter(|_| doc.is_hyperstack() && doc.n_channels > 1)
+            .and_then(|display| display.channels.get(i % doc.n_channels as usize));
+        image.display_lut = channel
+            .map(|c| &c.lut)
+            .or_else(|| doc.current_display_lut())
+            .cloned();
+        image.display_range = channel.map_or(doc.display_range, |c| c.display_range);
+        image.byte_lut_range = channel.map_or(doc.byte_lut_range, |c| c.byte_lut_range);
         image.slice_label_property = doc.slice_labels.get(i).cloned().flatten();
         image.slice_labels[0] = image.slice_label_property.clone();
         let tmp = staging.path().join(i.to_string());
