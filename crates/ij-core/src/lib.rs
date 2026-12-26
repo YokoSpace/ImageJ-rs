@@ -162,6 +162,39 @@ pub struct CompositeChannelDisplay {
     pub display_range: DisplayRange,
     #[serde(default)]
     pub processor_range: Option<DisplayRange>,
+    /// ByteProcessor's baked color model can differ from the original LUT range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_lut_range: Option<DisplayRange>,
+}
+
+impl CompositeChannelDisplay {
+    fn rounded_byte_range(range: DisplayRange) -> DisplayRange {
+        DisplayRange {
+            min: f64::from(java_round_to_i32(range.min)),
+            max: f64::from(java_round_to_i32(range.max)),
+        }
+    }
+
+    pub fn rendering_range(
+        &self,
+        projection: CompositeProjection,
+        current_byte: bool,
+    ) -> DisplayRange {
+        let range = if self.display_range.min == 0.0 && self.display_range.max == 0.0 {
+            self.processor_range.unwrap_or(self.display_range)
+        } else {
+            self.display_range
+        };
+        // updateImage re-applies the current processor's rounded bounds. Invert
+        // bypasses the baked color model (CompositeImage.java 289, 367-376).
+        if current_byte {
+            Self::rounded_byte_range(range)
+        } else if projection != CompositeProjection::Invert {
+            self.byte_lut_range.unwrap_or(range)
+        } else {
+            range
+        }
+    }
 }
 
 /// CompositeImage's per-channel LUT array. Presence of this value means the
@@ -207,6 +240,7 @@ impl CompositeDisplay {
                     lut,
                     display_range,
                     processor_range: None,
+                    byte_lut_range: None,
                 }
             })
             .collect();
@@ -1435,7 +1469,7 @@ fn range_after_float_conversion(
 }
 
 /// FloatProcessor.create8BitImage (FloatProcessor.java 190-208).
-pub(crate) fn float_to_byte(pixel: f32, min: f64, scale: f64) -> u8 {
+pub fn float_to_byte(pixel: f32, min: f64, scale: f64) -> u8 {
     let mut value = f64::from(pixel) - min;
     if value < 0.0 {
         value = 0.0;
@@ -2110,6 +2144,7 @@ impl ImageDocument {
             if let Some(channel) = composite.channels.get_mut((channel - 1) as usize) {
                 channel.display_range = range;
                 channel.processor_range = processor_range;
+                channel.byte_lut_range = None;
             }
         }
     }
@@ -2148,6 +2183,7 @@ impl ImageDocument {
         if let Some(composite) = &mut self.composite_display {
             for channel in &mut composite.channels {
                 channel.processor_range = None;
+                channel.byte_lut_range = None;
             }
         }
     }
@@ -2155,11 +2191,15 @@ impl ImageDocument {
     fn remember_current_composite_processor_range(&mut self) {
         let display_range = self.display_range;
         let channel_index = (self.get_channel() - 1) as usize;
+        let byte = matches!(self.plane(), PixelPlane::Gray8(_) | PixelPlane::Color256 { .. });
         if let Some(composite) = &mut self.composite_display {
             if composite.mode == CompositeDisplayMode::Composite {
                 if let Some(channel) = composite.channels.get_mut(channel_index) {
                     if channel.display_range.min == 0.0 && channel.display_range.max == 0.0 {
                         channel.processor_range = Some(display_range);
+                    } else if byte && channel.byte_lut_range.is_none() {
+                        let rounded = CompositeChannelDisplay::rounded_byte_range(channel.display_range);
+                        channel.byte_lut_range = (rounded != channel.display_range).then_some(rounded);
                     }
                 }
             }
@@ -2169,8 +2209,9 @@ impl ImageDocument {
     fn sync_composite_display_range(&mut self, channel_changed: bool) {
         let channel_index = (self.get_channel() - 1) as usize;
         let Some((mode, display_range, cached_range)) =
-            self.composite_display.as_ref().and_then(|composite| {
-                composite.channels.get(channel_index).map(|channel| {
+            self.composite_display.as_mut().and_then(|composite| {
+                composite.channels.get_mut(channel_index).map(|channel| {
+                    channel.byte_lut_range = None;
                     (
                         composite.mode,
                         channel.display_range,
@@ -2711,6 +2752,7 @@ impl ImageDocument {
                     .then_some(inherited_processor_range);
                 for channel in &mut copied_composite.channels {
                     channel.processor_range = processor_range;
+                    channel.byte_lut_range = None;
                 }
                 if copied_composite.mode == CompositeDisplayMode::Grayscale && full_stack_duplicate
                 {
@@ -3673,6 +3715,10 @@ impl ImageDocument {
                     let composite = self.composite_display.as_mut().unwrap();
                     let channel = &mut composite.channels[channel_index];
                     channel.lut = channel.lut.complement_hue_rotated();
+                    // setChannelLut installs an unscaled byte color model until
+                    // this channel is selected again (CompositeImage.java 649).
+                    channel.byte_lut_range = (byte_plane && mode == CompositeDisplayMode::Composite)
+                        .then_some(DisplayRange { min: 0.0, max: 255.0 });
                     (channel.lut.clone(), channel.display_range)
                 };
                 self.byte_lut_unscaled = byte_plane

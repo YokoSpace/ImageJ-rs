@@ -580,18 +580,7 @@ impl ImageJApp {
         };
 
         if needs_upload {
-            let rgba = {
-                let doc = self.session.get_image(image_id).unwrap();
-                plane_to_rgba_with_lut(
-                    doc.plane(),
-                    doc.width,
-                    doc.height,
-                    doc.rendering_display_range(),
-                    doc.threshold,
-                    doc.current_display_lut(),
-                )
-            };
-
+            let rgba = document_to_rgba(self.session.get_image(image_id).unwrap());
             let color_image =
                 ColorImage::from_rgba_unmultiplied([doc_w as usize, doc_h as usize], &rgba);
 

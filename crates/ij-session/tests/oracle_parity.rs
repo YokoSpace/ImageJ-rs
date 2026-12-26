@@ -26656,6 +26656,47 @@ fn parity_invert_luts_composite_channels_match_java() {
 }
 
 #[test]
+fn parity_composite_byte_display_rescales_only_revisited_channels() {
+    let oracle = JavaOracleBridge::locate_from_repo_root(repo_root())
+        .unwrap()
+        .eval_macro(
+            r#"newImage("test","8-bit composite-mode",1,1,3,1,1);
+            for (c=1;c<=3;c++) {
+                Stack.setChannel(c); setPixel(0,0,42*c); setMinAndMax(20,200);
+            }
+            run("Invert LUTs"); run("Invert LUTs");
+            order=newArray(1,3,2);
+            for (i=0;i<3;i++) {
+                Stack.setChannel(order[i]);
+                print("C"+order[i]+"="+call("tools.oracle.UiProbe.imageRenderedRgb",""));
+            }"#,
+        )
+        .unwrap();
+    let planes = [42, 84, 126].map(|p| PixelPlane::Gray8(vec![p]));
+    let mut doc = ImageDocument::new_hyperstack("test", 1, 1, planes.to_vec(), 3, 1, 1).unwrap();
+    let range = DisplayRange { min: 20.0, max: 200.0 };
+    doc.composite_display = Some(CompositeDisplay::new(3, range, CompositeDisplayMode::Composite));
+    doc.set_position(3, 1, 1);
+    doc.invert_luts().unwrap();
+    doc.invert_luts().unwrap();
+    for c in [1, 3, 2] {
+        doc.set_position(c, 1, 1);
+        assert_eq!(doc.display_range, range);
+        let mut rgb = Vec::new();
+        for (index, channel) in doc.composite_display.as_ref().unwrap().channels.iter().enumerate() {
+            assert_eq!(channel.display_range, range);
+            let shown = channel.rendering_range(doc.composite_projection.unwrap(), index + 1 == c as usize);
+            let table = ij_core::byte_display_rgb_table(&channel.lut, shown.min, shown.max);
+            let color = table[(index + 1) * 42].to_be_bytes();
+            rgb.push(color[index + 1].to_string());
+        }
+        let tag = format!("C{c}=");
+        assert_eq!(format!("{tag}{}", rgb.join(",")), oracle_line(&oracle.stdout, &tag));
+    }
+    assert_eq!(doc.slices, planes);
+}
+
+#[test]
 fn invert_luts_rejects_rgb_without_pixels_or_recording() {
     let mut session = Session::new();
     let doc = ImageDocument::new("rgb.tif", 1, 1, PixelPlane::ColorRgb(vec![0xff112233])).unwrap();
