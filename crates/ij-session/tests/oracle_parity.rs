@@ -21153,7 +21153,7 @@ fn parity_size_bilinear_and_calibration_match_java() {
     doc.calibration.pixel_height = 3.0;
     session.insert_doc(doc);
     session.dispatch(Command::Size {
-        width: 3, height: 2, depth: None, constrain: false,
+        width: 3, height: 2, depth: None, time: None, constrain: false,
         average_when_downsizing: false,
         interpolation: ij_core::transform::Interpolation::Bilinear,
     }).unwrap();
@@ -21193,7 +21193,7 @@ fn parity_size_average_types_and_stack_match_java() {
                 _ => unreachable!(),
             }};
             session.insert_doc(ImageDocument::new_stack("s",6,6,vec![add(&plane,1.0),add(&plane,2.0)]).unwrap());
-            session.dispatch(Command::Size {width:3,height:2,depth:Some(2),constrain:false,average_when_downsizing:true,interpolation:method}).unwrap();
+            session.dispatch(Command::Size {width:3,height:2,depth:Some(2), time: None,constrain:false,average_when_downsizing:true,interpolation:method}).unwrap();
             let doc = session.active_doc().unwrap();
             assert_eq!(oracle_line(&oracle.stdout,"SIZE="),format!("SIZE={},{},{}",doc.width,doc.height,doc.stack_size()));
             for s in 1..=2 {
@@ -21232,7 +21232,7 @@ fn parity_size_rgb_roi_methods_match_java() {
             let mut session=Session::new();
             session.insert_doc(ImageDocument::new("t",6,6,source.clone()).unwrap());
             if roi {session.dispatch(Command::MakeRectRoi{x:1,y:1,width:4,height:4}).unwrap();}
-            session.dispatch(Command::Size{width:3,height:2,depth:None,constrain:false,average_when_downsizing:average,interpolation:method}).unwrap();
+            session.dispatch(Command::Size{width:3,height:2,depth:None, time: None,constrain:false,average_when_downsizing:average,interpolation:method}).unwrap();
             let doc=session.active_doc().unwrap();
             assert_eq!(oracle_line(&oracle.stdout,"SIZE="),format!("SIZE={},{}",doc.width,doc.height));
             let expected:Vec<i32>=oracle_line(&oracle.stdout,"PX=").trim_start_matches("PX=")
@@ -21259,12 +21259,237 @@ fn parity_size_roi_same_dimensions_crops_without_interpolation() {
         (0..36).map(|i| ((i%6)*10+(i/6)*20) as u8).collect()
     )).unwrap());
     session.dispatch(Command::MakeRectRoi{x:1,y:1,width:4,height:4}).unwrap();
-    session.dispatch(Command::Size{width:4,height:4,depth:None,constrain:false,
+    session.dispatch(Command::Size{width:4,height:4,depth:None, time: None,constrain:false,
         average_when_downsizing:false,interpolation:Interpolation::Bicubic}).unwrap();
     let expected:Vec<u8>=oracle_line(&oracle.stdout,"PX=").trim_start_matches("PX=")
         .split(',').filter(|p|!p.is_empty()).map(|p|p.parse().unwrap()).collect();
     let PixelPlane::Gray8(actual)=session.active_doc().unwrap().plane() else {panic!("8-bit")};
     assert_eq!(actual,&expected);
+}
+
+#[test]
+fn parity_size_channel_only_composite_rebuilds_dimensions() {
+    use ij_core::{transform::Interpolation, CompositeDisplay, CompositeDisplayMode};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for depth in [1, 2, 9] {
+        let java = bridge
+            .eval_macro(&format!(
+                r#"newImage("a","8-bit black",3,2,3);
+            Stack.setDimensions(3,1,1);run("Make Composite","display=Composite");
+            setMinAndMax(20,150);run("Size...","width=3 height=2 depth={depth} interpolation=None");
+            getDimensions(w,h,c,z,t);getMinAndMax(m,x);print("OUT="+c+","+z+","+t+","+m+","+x);"#
+            ))
+            .unwrap();
+        let mut doc = ImageDocument::new_hyperstack(
+            "a",
+            3,
+            2,
+            vec![PixelPlane::Gray8(vec![0; 6]); 3],
+            3,
+            1,
+            1,
+        )
+        .unwrap();
+        doc.display_range = DisplayRange {
+            min: 20.,
+            max: 150.,
+        };
+        doc.composite_display = Some(CompositeDisplay::new(
+            3,
+            doc.display_range,
+            CompositeDisplayMode::Composite,
+        ));
+        doc.resize_depth(depth, Interpolation::None, false).unwrap();
+        assert_eq!(
+            oracle_line(&java.stdout, "OUT="),
+            format!(
+                "OUT={},{},{},{},{}",
+                doc.n_channels,
+                doc.n_slices,
+                doc.n_frames,
+                doc.display_range.min,
+                doc.display_range.max
+            )
+        );
+        assert_eq!(
+            doc.composite_display.unwrap().channels.len(),
+            doc.n_channels as usize
+        );
+    }
+}
+
+#[test]
+fn parity_size_hyperstack_z_and_time() {
+    use ij_core::transform::Interpolation::{Bicubic, Bilinear, None as Nearest};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for (kind, c, z, t, new_z, new_t, method, average) in [
+        (8, 2, 3, 2, 1, 2, Nearest, false),
+        (8, 2, 3, 2, 4, 3, Bilinear, false),
+        (16, 2, 3, 2, 2, 1, Bicubic, true),
+        (32, 2, 3, 2, 5, 4, Bicubic, false),
+        (32, 2, 1, 4, 1, 2, Bilinear, true),
+        (24, 1, 3, 2, 2, 4, Bilinear, true),
+        (8, 1, 3, 2, 1, 3, Nearest, false),
+        (8, 2, 3, 2, 0, 0, Nearest, false),
+    ] {
+        let mut source = ImageDocument::new_hyperstack(
+            "input.tif",
+            3,
+            2,
+            (0..c * z * t)
+                .map(|v| {
+                    let values = (0..6).map(|i| (v * 17 + i * 3) % 256);
+                    match kind {
+                        8 => PixelPlane::Gray8(values.map(|x| x as u8).collect()),
+                        16 => PixelPlane::Gray16(values.map(|x| (x * 123) as u16).collect()),
+                        32 => PixelPlane::Gray32(values.map(|x| x as f32 * 0.125 - 3.).collect()),
+                        _ => PixelPlane::ColorRgb(
+                            values
+                                .map(|x| 0xff000000 | (x << 16) | ((255 - x) << 8) | (x / 2))
+                                .collect(),
+                        ),
+                    }
+                })
+                .collect(),
+            c,
+            z,
+            t,
+        )
+        .unwrap();
+        source.set_position(c as i32, z as i32, t as i32);
+        source.calibration.pixel_depth = 3.;
+        source.calibration.unit = "µm".into();
+        let path = dir.path().join("result.tif");
+        let depth = (z > 1).then_some(new_z);
+        let depth_opt = depth.map(|d| format!("depth={d}")).unwrap_or_default();
+        let avg = if average { "average" } else { "" };
+        let options = format!(
+            "width=3 height=2 {depth_opt} time={new_t} {avg} interpolation={}",
+            method.java_name()
+        );
+        let java=bridge.run_macro_on_image(&source,&format!(r#"Stack.setDimensions({c},{z},{t});
+            Stack.setPosition({c},{z},{t});id=getImageID();
+            setVoxelSize(1,1,3,"um");
+            run("Size...", "{options}");
+            getDimensions(w,h,C,Z,T);Stack.getPosition(a,b,d);
+            print("OUT="+C+","+Z+","+T+","+a+","+b+","+d+","+getSliceNumber()+","+(id!=getImageID())+","+nImages);
+            getVoxelSize(p,q,r,u);print("DEPTH="+r);
+            saveAs("Tiff","{}");"#,path.display())).unwrap();
+        let mut session = Session::new();
+        let id = session.insert_doc(source);
+        session
+            .dispatch(Command::Size {
+                width: 3,
+                height: 2,
+                depth,
+                time: Some(new_t),
+                constrain: false,
+                average_when_downsizing: average,
+                interpolation: method,
+            })
+            .unwrap();
+        let out = session.active_doc().unwrap();
+        assert_eq!(
+            oracle_line(&java.stdout, "OUT="),
+            format!(
+                "OUT={},{},{},{},{},{},{},{},{}",
+                out.n_channels,
+                out.n_slices,
+                out.n_frames,
+                out.get_channel(),
+                out.get_slice(),
+                out.get_frame(),
+                out.current_slice,
+                session.get_image(id).is_none() as u8,
+                session.image_ids().len()
+            ),
+            "{kind} {options}"
+        );
+        let expected: f64 = oracle_line(&java.stdout, "DEPTH=")
+            .trim_start_matches("DEPTH=")
+            .parse()
+            .unwrap();
+        assert!(
+            (out.calibration.pixel_depth - expected).abs() < 0.0001,
+            "{options}"
+        );
+        let oracle = load_tiff(&path).unwrap();
+        assert_eq!(out.slices.len(), oracle.slices.len());
+        for (i, (rust, java)) in out.slices.iter().zip(&oracle.slices).enumerate() {
+            assert_planes_bit_identical(rust, java, &format!("{kind} {options} plane {i}"));
+        }
+    }
+}
+
+#[test]
+fn parity_size_hyperstack_composite_display() {
+    use ij_core::{transform::Interpolation, CompositeDisplay, CompositeDisplayMode};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let java=bridge.eval_macro(r#"newImage("a","8-bit black",3,2,12);
+        Stack.setDimensions(2,3,2);run("Make Composite","display=Composite");
+        Stack.setPosition(1,1,1);setMinAndMax(10,100);Stack.setPosition(2,3,2);setMinAndMax(20,200);
+        run("Size...","width=3 height=2 depth=2 time=3 average interpolation=Bilinear");
+        for(i=1;i<=2;i++){Stack.setPosition(i,1,1);getMinAndMax(m,x);getLut(r,g,b);print("L"+i+"="+r[255]+","+g[255]+","+b[255]+","+m+","+x);}"#).unwrap();
+    let mut doc =
+        ImageDocument::new_hyperstack("a", 3, 2, vec![PixelPlane::Gray8(vec![0; 6]); 12], 2, 3, 2)
+            .unwrap();
+    let mut display = CompositeDisplay::new(
+        2,
+        DisplayRange {
+            min: 10.,
+            max: 100.,
+        },
+        CompositeDisplayMode::Composite,
+    );
+    display.channels[1].display_range = DisplayRange {
+        min: 20.,
+        max: 200.,
+    };
+    doc.composite_display = Some(display);
+    doc.set_position(2, 3, 2);
+    let mut session = Session::new();
+    session.insert_doc(doc);
+    session
+        .dispatch(Command::Size {
+            width: 3,
+            height: 2,
+            depth: Some(2),
+            time: Some(3),
+            constrain: false,
+            average_when_downsizing: true,
+            interpolation: Interpolation::Bilinear,
+        })
+        .unwrap();
+    let out = session.active_doc().unwrap();
+    assert_eq!(
+        out.display_range,
+        DisplayRange {
+            min: 10.,
+            max: 100.
+        }
+    );
+    for (i, ch) in out
+        .composite_display
+        .as_ref()
+        .unwrap()
+        .channels
+        .iter()
+        .enumerate()
+    {
+        let key = format!("L{}=", i + 1);
+        assert_eq!(
+            oracle_line(&java.stdout, &key),
+            format!(
+                "{key}{},{},{},{},{}",
+                ch.lut.r[255],
+                ch.lut.g[255],
+                ch.lut.b[255],
+                ch.display_range.min,
+                ch.display_range.max
+            )
+        );
+    }
 }
 
 #[test]
@@ -21286,7 +21511,7 @@ fn parity_size_depth_scaling_matches_java() {
     ]).unwrap();
     doc.calibration.pixel_depth=2.0;
     let mut session=Session::new();session.insert_doc(doc);
-    session.dispatch(Command::Size{width:3,height:2,depth:Some(3),constrain:false,
+    session.dispatch(Command::Size{width:3,height:2,depth:Some(3), time: None,constrain:false,
         average_when_downsizing:false,interpolation:Interpolation::Bilinear}).unwrap();
     let doc=session.active_doc().unwrap();
     assert_eq!(oracle_line(&oracle.stdout,"SIZE="),format!("SIZE={},{},{}",doc.width,doc.height,doc.stack_size()));
@@ -25980,7 +26205,7 @@ fn parity_size_one_pixel_source_matches_java_resize_linearly() {
                 .dispatch(Command::Size {
                     width: dst_width,
                     height: dst_height,
-                    depth: None,
+                    depth: None, time: None,
                     constrain: false,
                     average_when_downsizing: false,
                     interpolation: method,
@@ -26051,7 +26276,7 @@ fn parity_size_one_pixel_source_with_averaging_matches_java() {
             .dispatch(Command::Size {
                 width: dst_width,
                 height: dst_height,
-                depth: None,
+                depth: None, time: None,
                 constrain: false,
                 average_when_downsizing: true,
                 interpolation: Interpolation::Bilinear,

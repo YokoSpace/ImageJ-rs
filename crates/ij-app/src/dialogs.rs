@@ -22,6 +22,7 @@ pub struct SizeDialog {
     pub width: u32,
     pub height: u32,
     pub depth: Option<u32>,
+    pub time: Option<u32>,
     pub constrain: bool,
     pub average_when_downsizing: bool,
     pub interpolation: Interpolation,

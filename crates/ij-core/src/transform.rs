@@ -193,28 +193,59 @@ impl ImageDocument {
         method: Interpolation,
         average: bool,
     ) -> Result<(), CoreError> {
-        if depth == 0 {
+        self.resize_stack_axis(depth, false, method, average)
+    }
+
+    pub fn resize_stack_axis(
+        &mut self,
+        depth: u32,
+        time: bool,
+        method: Interpolation,
+        average: bool,
+    ) -> Result<(), CoreError> {
+        // Re-evaluate after Z scaling: the time pass can receive a plain
+        // stack when the first pass collapsed Z (Resizer.java 198-223).
+        let hyper = self.is_hyperstack();
+        let scale_time = hyper && (time || self.n_slices == 1);
+        let old_depth = if !hyper {
+            self.stack_size()
+        } else if scale_time {
+            self.n_frames as usize
+        } else {
+            self.n_slices as usize
+        };
+        if depth == 0 || old_depth == 0 {
             return Err(CoreError::InvalidOperation("Depth is invalid."));
         }
-        if depth as usize == self.stack_size() {
+        if depth as usize == old_depth {
             return Ok(());
         }
-        if self.n_channels != 1 || self.n_frames != 1 {
-            return Err(CoreError::InvalidOperation(
-                "Hyperstack depth scaling is not implemented.",
-            ));
-        }
-        let old_depth = self.stack_size();
+        let stride = if scale_time {
+            self.n_channels as usize * self.n_slices as usize
+        } else if hyper {
+            self.n_channels as usize
+        } else {
+            1
+        };
         let width = self.width as usize;
         let height = self.height as usize;
         let new_depth = depth as usize;
+        let new_size = (self.stack_size() / old_depth).checked_mul(new_depth);
+        if old_depth.checked_mul(stride).is_none_or(|group| {
+            group == 0 || self.stack_size() == 0 || self.stack_size() % group != 0
+        }) || new_size.is_none_or(|n| n > i32::MAX as usize)
+            || width * new_depth > i32::MAX as usize
+        {
+            return Err(CoreError::InvalidOperation("Depth is invalid."));
+        }
+        let old_slices = self.n_slices;
         self.slices = match &self.slices[0] {
             PixelPlane::Gray8(_) => {
-                let planes: Vec<Vec<u8>> = self
+                let planes: Vec<&[u8]> = self
                     .slices
                     .iter()
                     .map(|p| match p {
-                        PixelPlane::Gray8(v) => v.clone(),
+                        PixelPlane::Gray8(v) => v.as_slice(),
                         _ => unreachable!(),
                     })
                     .collect();
@@ -222,6 +253,8 @@ impl ImageDocument {
                     &planes,
                     width,
                     height,
+                    old_depth,
+                    stride,
                     new_depth,
                     method,
                     average,
@@ -234,11 +267,11 @@ impl ImageDocument {
             }
             PixelPlane::Color256 { lut, .. } => {
                 let lut = lut.clone();
-                let planes: Vec<Vec<u8>> = self
+                let planes: Vec<&[u8]> = self
                     .slices
                     .iter()
                     .map(|p| match p {
-                        PixelPlane::Color256 { pixels, .. } => pixels.clone(),
+                        PixelPlane::Color256 { pixels, .. } => pixels.as_slice(),
                         _ => unreachable!(),
                     })
                     .collect();
@@ -246,6 +279,8 @@ impl ImageDocument {
                     &planes,
                     width,
                     height,
+                    old_depth,
+                    stride,
                     new_depth,
                     method,
                     average,
@@ -260,11 +295,11 @@ impl ImageDocument {
                 )
             }
             PixelPlane::Gray16(_) => {
-                let planes: Vec<Vec<u16>> = self
+                let planes: Vec<&[u16]> = self
                     .slices
                     .iter()
                     .map(|p| match p {
-                        PixelPlane::Gray16(v) => v.clone(),
+                        PixelPlane::Gray16(v) => v.as_slice(),
                         _ => unreachable!(),
                     })
                     .collect();
@@ -272,6 +307,8 @@ impl ImageDocument {
                     &planes,
                     width,
                     height,
+                    old_depth,
+                    stride,
                     new_depth,
                     method,
                     average,
@@ -283,11 +320,11 @@ impl ImageDocument {
                 )
             }
             PixelPlane::Gray32(_) => {
-                let planes: Vec<Vec<f32>> = self
+                let planes: Vec<&[f32]> = self
                     .slices
                     .iter()
                     .map(|p| match p {
-                        PixelPlane::Gray32(v) => v.clone(),
+                        PixelPlane::Gray32(v) => v.as_slice(),
                         _ => unreachable!(),
                     })
                     .collect();
@@ -295,6 +332,8 @@ impl ImageDocument {
                     &planes,
                     width,
                     height,
+                    old_depth,
+                    stride,
                     new_depth,
                     method,
                     average,
@@ -306,11 +345,11 @@ impl ImageDocument {
                 )
             }
             PixelPlane::ColorRgb(_) => {
-                let planes: Vec<Vec<u32>> = self
+                let planes: Vec<&[u32]> = self
                     .slices
                     .iter()
                     .map(|p| match p {
-                        PixelPlane::ColorRgb(v) => v.clone(),
+                        PixelPlane::ColorRgb(v) => v.as_slice(),
                         _ => unreachable!(),
                     })
                     .collect();
@@ -318,6 +357,8 @@ impl ImageDocument {
                     &planes,
                     width,
                     height,
+                    old_depth,
+                    stride,
                     new_depth,
                     method,
                     average,
@@ -329,50 +370,88 @@ impl ImageDocument {
                 )
             }
         };
-        self.slice_labels = vec![None; new_depth];
-        self.n_slices = depth;
-        self.current_slice = self.current_slice.min(depth);
-        self.position[1] = self.current_slice;
+        self.slice_labels = vec![None; self.slices.len()];
+        self.slice_label_property = None;
+        if scale_time {
+            self.n_frames = depth;
+        } else {
+            self.n_slices = depth;
+            if !hyper {
+                self.n_frames = 1;
+                self.n_channels = 1;
+                if let Some(display) = &mut self.composite_display {
+                    // CompositeImage.java 60-71 infers channels from an
+                    // undimensioned resizeZ result up to MAX_CHANNELS.
+                    if depth <= 8 {
+                        self.n_channels = depth;
+                        self.n_slices = 1;
+                    }
+                    if display.channels.len() != self.n_channels as usize {
+                        *display = crate::CompositeDisplay::new(
+                            self.n_channels,
+                            self.display_range,
+                            display.mode,
+                        );
+                    }
+                }
+            }
+        }
+        self.current_slice = 1;
+        self.position = [1; 3];
+        self.roi = None;
+        self.threshold = None;
         self.snapshot = None;
         self.snapshot_dimensions = None;
+        self.snapshot_display_range = None;
         self.snapshot_byte_lut_unscaled = None;
         self.snapshot_lut = None;
+        self.clear_composite_processor_ranges();
+        self.sync_composite_display_range(true, true);
         if self.calibration.scaled() {
-            self.calibration.pixel_depth *= old_depth as f64 / new_depth as f64;
+            self.calibration.pixel_depth *= old_slices as f64 / self.n_slices as f64;
         }
         Ok(())
     }
 }
 
 fn resize_z_typed<T: Copy + Default>(
-    planes: &[Vec<T>],
+    planes: &[&[T]],
     width: usize,
     height: usize,
+    old_depth: usize,
+    stride: usize,
     new_depth: usize,
     method: Interpolation,
     average: bool,
     make: impl Fn(Vec<T>) -> PixelPlane,
     extract: impl Fn(PixelPlane) -> Vec<T>,
 ) -> Vec<PixelPlane> {
-    let old_depth = planes.len();
-    let mut out = vec![vec![T::default(); width * height]; new_depth];
-    for y in 0..height {
-        let mut xz = Vec::with_capacity(width * old_depth);
-        for plane in planes {
-            xz.extend_from_slice(&plane[y * width..(y + 1) * width]);
-        }
-        let scaled = extract(resize_plane(
-            &make(xz),
-            width,
-            old_depth,
-            (0, 0, width as u32, old_depth as u32),
-            width,
-            new_depth,
-            method,
-            average,
-        ));
-        for z in 0..new_depth {
-            out[z][y * width..(y + 1) * width].copy_from_slice(&scaled[z * width..(z + 1) * width]);
+    // Resizer.java 276-331 resizes XZ or XT rows independently. In C-fastest
+    // order the stride is C for Z, and C*Z for time.
+    let mut out = vec![vec![T::default(); width * height]; planes.len() / old_depth * new_depth];
+    for (group, block) in planes.chunks_exact(old_depth * stride).enumerate() {
+        let base = group * stride * new_depth;
+        for offset in 0..stride {
+            for y in 0..height {
+                let mut xz = Vec::with_capacity(width * old_depth);
+                for plane in block[offset..].iter().step_by(stride) {
+                    xz.extend_from_slice(&plane[y * width..(y + 1) * width]);
+                }
+                let scaled = extract(resize_plane(
+                    &make(xz),
+                    width,
+                    old_depth,
+                    (0, 0, width as u32, old_depth as u32),
+                    width,
+                    new_depth,
+                    method,
+                    average,
+                ));
+                for z in 0..new_depth {
+                    out[base + z * stride + offset][y * width..(y + 1) * width]
+                        .copy_from_slice(&scaled[z * width..(z + 1) * width]);
+                }
+            }
         }
     }
     out.into_iter().map(make).collect()

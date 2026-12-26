@@ -429,6 +429,8 @@ pub enum Command {
         width: u32,
         height: u32,
         depth: Option<u32>,
+        #[serde(default)]
+        time: Option<u32>,
         constrain: bool,
         average_when_downsizing: bool,
         interpolation: ij_core::transform::Interpolation,
@@ -2337,23 +2339,107 @@ impl Session {
                 self.mark_active_dirty();
                 Ok(CommandOutcome::Updated)
             }
-            Command::Size { width, height, depth, constrain, average_when_downsizing, interpolation } => {
-                let doc = self.active_doc_mut()?;
-                let (src_width, src_height) = doc.roi.as_ref().filter(|roi| roi.is_area())
+            Command::Size {
+                width,
+                height,
+                depth,
+                time,
+                constrain,
+                average_when_downsizing,
+                interpolation,
+            } => {
+                let source = self.active_image.ok_or(SessionError::NoActiveImage)?;
+                let doc = self.active_doc()?;
+                let (src_width, src_height) = doc
+                    .roi
+                    .as_ref()
+                    .filter(|roi| roi.is_area())
                     .and_then(|roi| roi.clipped_bounds(doc.width, doc.height).ok())
-                    .map(|(_, _, w, h)| (w, h)).unwrap_or((doc.width, doc.height));
-                let width = if width == 0 && constrain { ((height as f64 * src_width as f64 / src_height as f64).round() as u32).max(1) } else { width };
-                let height = if constrain { ((width as f64 * src_height as f64 / src_width as f64).round() as u32).max(1) } else { height };
-                doc.resize_image(width, height, interpolation, average_when_downsizing)?;
-                if let Some(depth) = depth { doc.resize_depth(depth, interpolation, average_when_downsizing)?; }
+                    .map(|(_, _, w, h)| (w, h))
+                    .unwrap_or((doc.width, doc.height));
+                let width = if width == 0 && constrain {
+                    ((height as f64 * src_width as f64 / src_height as f64).round() as u32).max(1)
+                } else {
+                    width
+                };
+                let height = if constrain {
+                    ((width as f64 * src_height as f64 / src_width as f64).round() as u32).max(1)
+                } else {
+                    height
+                };
+                if width
+                    .checked_mul(height)
+                    .is_none_or(|n| n == 0 || n > i32::MAX as u32)
+                {
+                    return Err(ij_core::CoreError::InvalidOperation(
+                        "Width or height are invalid.",
+                    )
+                    .into());
+                }
+                let hyper = doc.is_hyperstack();
+                let old_depth = if hyper {
+                    doc.n_slices
+                } else {
+                    doc.stack_size() as u32
+                };
+                let change_z =
+                    depth.filter(|&d| d > 0 && d != old_depth && (!hyper || old_depth > 1));
+                let change_t =
+                    time.filter(|&t| hyper && doc.n_frames > 1 && t > 0 && t != doc.n_frames);
+                let xy = width != doc.width || height != doc.height || doc.roi.is_some();
+                let outcome = if change_z.is_some() || change_t.is_some() {
+                    // Resizer.java 197-206 closes the original only after both passes succeed.
+                    let mut resized = doc.clone();
+                    if xy {
+                        resized.resize_image(
+                            width,
+                            height,
+                            interpolation,
+                            average_when_downsizing,
+                        )?;
+                    }
+                    if let Some(z) = change_z {
+                        resized.resize_depth(z, interpolation, average_when_downsizing)?;
+                    }
+                    if let Some(t) = change_t {
+                        resized.resize_stack_axis(
+                            t,
+                            true,
+                            interpolation,
+                            average_when_downsizing,
+                        )?;
+                    }
+                    self.close_image(source);
+                    CommandOutcome::ImageOpened(self.insert_doc(resized))
+                } else {
+                    if xy {
+                        self.active_doc_mut()?.resize_image(
+                            width,
+                            height,
+                            interpolation,
+                            average_when_downsizing,
+                        )?;
+                        self.mark_active_dirty();
+                    }
+                    CommandOutcome::Updated
+                };
                 let mut options = format!("width={width} height={height}");
-                if let Some(depth) = depth { options.push_str(&format!(" depth={depth}")); }
-                if constrain { options.push_str(" constrain"); }
-                if average_when_downsizing { options.push_str(" average"); }
+                if let Some(d) = depth {
+                    options.push_str(&format!(" depth={d}"));
+                }
+                if let Some(t) = time {
+                    options.push_str(&format!(" time={t}"));
+                }
+                if constrain {
+                    options.push_str(" constrain");
+                }
+                if average_when_downsizing {
+                    options.push_str(" average");
+                }
                 options.push_str(&format!(" interpolation={}", interpolation.java_name()));
-                self.macro_recorder.push(format!("run(\"Size...\", \"{options}\");"));
-                self.mark_active_dirty();
-                Ok(CommandOutcome::Updated)
+                self.macro_recorder
+                    .push(format!("run(\"Size...\", \"{options}\");"));
+                Ok(outcome)
             }
             Command::Crop => {
                 self.active_doc_mut()?.crop()?;

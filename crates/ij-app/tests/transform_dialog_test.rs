@@ -78,3 +78,66 @@ fn rotate_dialog_records_macro_and_size_cancel_preserves_image() {
     app.cancel_size_dialog();
     assert_eq!(app.session.active_doc().unwrap().slices, before);
 }
+
+#[test]
+fn hyperstack_size_fields_cancel_and_replace() {
+    use ij_core::{ImageDocument, PixelPlane};
+    let ctx = egui::Context::default();
+    let mut app = ImageJApp::new();
+    let source = ImageDocument::new_hyperstack(
+        "hs",
+        3,
+        2,
+        (0..12).map(|v| PixelPlane::Gray8(vec![v; 6])).collect(),
+        2,
+        3,
+        2,
+    )
+    .unwrap();
+    let id = app.session.insert_doc(source.clone());
+    app.perform(AppAction::Size, &ctx);
+    assert_eq!(app.dialogs.size.as_ref().unwrap().depth, Some(3));
+    assert_eq!(app.dialogs.size.as_ref().unwrap().time, Some(2));
+    app.cancel_size_dialog();
+    assert_eq!(app.session.get_image(id).unwrap(), &source);
+    assert!(app.session.macro_recorder.is_empty());
+    app.perform(AppAction::Size, &ctx);
+    app.dialogs.size.as_mut().unwrap().depth = Some(u32::MAX);
+    app.dialogs.size.as_mut().unwrap().width = 2;
+    assert!(app.apply_size_dialog().is_err());
+    assert_eq!(app.session.get_image(id).unwrap(), &source);
+    assert!(app.session.macro_recorder.is_empty());
+    let dialog = app.dialogs.size.as_mut().unwrap();
+    dialog.width = 3;
+    dialog.depth = Some(1);
+    dialog.time = Some(3);
+    app.apply_size_dialog().unwrap();
+    assert!(app.session.get_image(id).is_none());
+    assert_eq!(
+        app.session.active_doc().unwrap().get_dimensions(),
+        [3, 2, 2, 1, 3]
+    );
+    assert_eq!(
+        app.session.macro_recorder.last().unwrap(),
+        r#"run("Size...", "width=3 height=2 depth=1 time=3 constrain average interpolation=Bilinear");"#
+    );
+    let resized = app.active_image_id().unwrap();
+    assert!(app.image_views.contains_key(&resized));
+    assert!(!app.image_views.contains_key(&id));
+    app.perform(AppAction::Size, &ctx);
+    let dialog = app.dialogs.size.as_ref().unwrap();
+    assert_eq!(dialog.depth, None);
+    assert_eq!(dialog.time, Some(3));
+    app.cancel_size_dialog();
+    app.perform(AppAction::Size, &ctx);
+    app.dialogs.size.as_mut().unwrap().time = Some(1);
+    app.apply_size_dialog().unwrap();
+    assert_eq!(
+        app.session.active_doc().unwrap().get_dimensions(),
+        [3, 2, 2, 1, 1]
+    );
+    assert_eq!(
+        app.session.macro_recorder.last().unwrap(),
+        r#"run("Size...", "width=3 height=2 time=1 constrain average interpolation=Bilinear");"#
+    );
+}

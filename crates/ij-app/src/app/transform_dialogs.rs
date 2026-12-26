@@ -70,6 +70,7 @@ impl ImageJApp {
             width: (rw / 2).max(1),
             height: (rh / 2).max(1),
             depth: None,
+            time: None,
             constrain: true,
             average_when_downsizing: true,
             interpolation: Interpolation::Bilinear,
@@ -78,10 +79,15 @@ impl ImageJApp {
         if doc.stack_size() > 1 {
             dialog.width = rw;
             dialog.height = rh;
-            dialog.depth = Some(doc.stack_size() as u32);
+            dialog.depth = if doc.is_hyperstack() {
+                (doc.n_slices > 1).then_some(doc.n_slices)
+            } else {
+                Some(doc.stack_size() as u32)
+            };
         } else {
             dialog.depth = None;
         }
+        dialog.time = (doc.is_hyperstack() && doc.n_frames > 1).then_some(doc.n_frames);
         self.dialogs.size = Some(dialog);
     }
 
@@ -94,16 +100,25 @@ impl ImageJApp {
         if self.active_image_id() != Some(dialog.source) {
             return Err("Activate the source image".into());
         }
-        self.session
+        let outcome = self
+            .session
             .dispatch(Command::Size {
                 width: dialog.width,
                 height: dialog.height,
                 depth: dialog.depth,
+                time: dialog.time,
                 constrain: dialog.constrain,
                 average_when_downsizing: dialog.average_when_downsizing,
                 interpolation: dialog.interpolation,
             })
             .map_err(|e| e.to_string())?;
+        if let CommandOutcome::ImageOpened(id) = outcome {
+            self.prune_closed_image_views();
+            if let Some(doc) = self.session.get_image(id) {
+                self.image_views
+                    .insert(id, ImageView::new(doc.width, doc.height));
+            }
+        }
         self.dialogs.size_defaults = Some(dialog);
         self.dialogs.size = None;
         self.status_message = "Resized image".into();
@@ -180,8 +195,9 @@ impl ImageJApp {
                     .with_inner_size([340.0, 255.0])
                     .with_resizable(false),
                 |ctx, class| {
-                    if !matches!(class, egui::ViewportClass::Embedded)
-                        && ctx.input(|i| i.viewport().close_requested())
+                    if (!matches!(class, egui::ViewportClass::Embedded)
+                        && ctx.input(|i| i.viewport().close_requested()))
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
                     {
                         cancel = true;
                     }
@@ -196,8 +212,24 @@ impl ImageJApp {
                         });
                         if let Some(depth) = dialog.depth.as_mut() {
                             ui.horizontal(|ui| {
-                                ui.label("Depth (images):");
+                                ui.label(
+                                    if self
+                                        .session
+                                        .get_image(dialog.source)
+                                        .is_some_and(|d| d.is_hyperstack())
+                                    {
+                                        "Depth (slices):"
+                                    } else {
+                                        "Depth (images):"
+                                    },
+                                );
                                 ui.add(egui::DragValue::new(depth));
+                            });
+                        }
+                        if let Some(time) = dialog.time.as_mut() {
+                            ui.horizontal(|ui| {
+                                ui.label("Time (frames):");
+                                ui.add(egui::DragValue::new(time));
                             });
                         }
                         ui.checkbox(&mut dialog.constrain, "Constrain aspect ratio");
