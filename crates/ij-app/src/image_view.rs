@@ -60,6 +60,17 @@ pub fn visible_stack_axes(doc: &ImageDocument) -> Vec<StackAxis> {
 }
 
 impl ImageView {
+    pub fn window_size(doc: &ImageDocument, zoom: f64, spacing: &egui::style::Spacing) -> egui::Vec2 {
+        // The original allowance fits one slider. StackWindow.addScrollbars
+        // reserves the preferred height and a gap for each additional axis.
+        let extra_rows = visible_stack_axes(doc).len().saturating_sub(1);
+        let controls = 80.0 + extra_rows as f32 * (spacing.interact_size.y + spacing.item_spacing.y);
+        egui::vec2(
+            ((doc.width as f32 * zoom as f32).max(200.0) + 30.0).min(1200.0),
+            ((doc.height as f32 * zoom as f32).max(100.0) + controls).min(900.0),
+        )
+    }
+
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             width,

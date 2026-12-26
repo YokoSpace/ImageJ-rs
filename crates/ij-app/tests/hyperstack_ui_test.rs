@@ -158,3 +158,112 @@ fn hyperstack_texture_and_cursor_status_refresh() {
         "Cursor status must refresh with z=2 and value=23 on slice 24"
     );
 }
+
+fn image_frame(
+    doc: ImageDocument,
+    requested_width: Option<f32>,
+    zoom: f64,
+) -> (egui::Vec2, egui::FullOutput) {
+    let ctx = egui::Context::default();
+    let mut size = ImageView::window_size(&doc, zoom, &ctx.style().spacing);
+    if let Some(width) = requested_width {
+        size.x = width;
+    }
+    let mut app = ImageJApp::new();
+    let mut view = ImageView::new(doc.width, doc.height);
+    view.set_zoom(zoom);
+    let id = app.session.insert_doc(doc);
+    app.image_views.insert(id, view);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| app.render_image_canvas_content(ui, id));
+    });
+    (size, output)
+}
+
+#[test]
+fn image_window_reserves_every_visible_axis_above_the_canvas() {
+    for (c, z, t) in [(1, 1, 1), (1, 3, 1), (1, 2, 2), (3, 2, 2)] {
+        let doc = ImageDocument::new_hyperstack(
+            "planes",
+            480,
+            216,
+            vec![PixelPlane::Gray8(vec![0; 480 * 216]); (c * z * t) as usize],
+            c,
+            z,
+            t,
+        )
+        .unwrap();
+        let (size, out) = image_frame(doc, None, 1.0);
+        let (clip, canvas) = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh)
+                    if mesh.calc_bounds().size() == egui::vec2(480.0, 216.0) =>
+                {
+                    Some((s.clip_rect, mesh.calc_bounds()))
+                }
+                _ => None,
+            })
+            .expect("image texture");
+        assert!(
+            clip.contains_rect(canvas),
+            "C{c} Z{z} T{t} at {size:?}: canvas {canvas:?} clipped to {clip:?}"
+        );
+    }
+}
+
+#[test]
+fn image_window_subtitle_stays_clear_of_zoom_controls() {
+    let small = ImageDocument::new_stack(
+        "small",
+        96,
+        64,
+        vec![PixelPlane::Gray8(vec![0; 96 * 64]); 3],
+    )
+    .unwrap();
+    let mut long = small.clone();
+    long.slice_labels[0] = Some("tissue cross section at high magnification, specimen 39".into());
+    long.calibration.pixel_width = 0.125;
+    long.calibration.pixel_height = 0.345;
+    long.calibration.unit = "micron".into();
+    let plain = ImageDocument::new_ramp_8bit("ramp", 96, 64).unwrap();
+    for doc in [small, long, plain, make_2c_3z_4t_doc()] {
+        let subtitle = ImageView::create_subtitle(&doc);
+        for (width, zoom) in [(230.0, 1.0), (230.0, 1.5), (960.0, 1.0)] {
+            let (_, out) = image_frame(doc.clone(), Some(width), zoom);
+            let texts: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((
+                        t.galley.text(),
+                        t.galley.rect.translate(t.pos.to_vec2()),
+                        t.galley.elided,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            let &(_, caption, shortened) = texts
+                .iter()
+                .find(|t| t.0 == subtitle)
+                .expect("full subtitle remains accessible");
+            let controls: Vec<_> = texts
+                .iter()
+                .filter(|(name, _, _)| matches!(*name, "+" | "-" | "100%" | "150%"))
+                .collect();
+            assert_eq!(controls.len(), 4, "{texts:?}");
+            for &(name, rect, _) in controls {
+                assert!(
+                    rect.left() >= caption.right() && rect.right() <= width,
+                    "{name} at {rect:?} overlaps {caption:?} for {subtitle} at {width}"
+                );
+            }
+            assert_eq!(shortened, width == 230.0, "{subtitle} at {width}");
+        }
+    }
+}

@@ -56,6 +56,12 @@ pub fn animation_slider_axis(axes: &[StackAxis]) -> StackAxis {
     }
 }
 
+fn stack_slider(ui: &mut egui::Ui, value: &mut i32, max: i32) -> bool {
+    let remaining = ui.available_width() - ui.spacing().interact_size.x - ui.spacing().item_spacing.x;
+    ui.spacing_mut().slider_width = ui.spacing().slider_width.min(remaining.max(32.0));
+    ui.add(egui::Slider::new(value, 1..=max)).changed()
+}
+
 fn render_play_stop_button(ui: &mut egui::Ui, is_animating: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::click());
     if ui.is_rect_visible(rect) {
@@ -184,39 +190,25 @@ impl ImageJApp {
         let mut close_requests = Vec::new();
         let mut focused_id = None;
         for &id in &image_ids {
-            let doc_exists = self.session.get_image(id).is_some();
-            if !doc_exists {
+            let Some(doc) = self.session.get_image(id) else {
                 continue;
-            }
-
-            let title = self
-                .session
-                .get_image(id)
-                .map(|d| d.title.clone())
-                .unwrap_or_else(|| format!("Image {}", id.0));
+            };
+            let title = &doc.title;
 
             let zoom = self.image_views.get(&id).map(|v| v.zoom).unwrap_or(1.0);
             let zoom_pct = (zoom * 100.0).round() as i32;
 
             let viewport_id = egui::ViewportId::from_hash_of(&("ij_image_window", id.0));
 
-            let win_w = self
-                .session
-                .get_image(id)
-                .map(|d| ((d.width as f32 * zoom as f32).max(200.0) + 30.0).min(1200.0))
-                .unwrap_or(400.0);
-            let win_h = self
-                .session
-                .get_image(id)
-                .map(|d| ((d.height as f32 * zoom as f32).max(100.0) + 80.0).min(900.0))
-                .unwrap_or(300.0);
+            let size = ImageView::window_size(doc, zoom, &ctx.style().spacing);
 
             let mut close_this = false;
             ctx.show_viewport_immediate(
                 viewport_id,
                 egui::ViewportBuilder::default()
                     .with_title(format!("{title} ({zoom_pct}%)"))
-                    .with_inner_size([win_w, win_h]),
+                    .with_inner_size(size)
+                    .with_min_inner_size([200.0, 140.0]),
                 |ctx, class| {
                     let is_embedded = matches!(class, egui::ViewportClass::Embedded);
                     if ctx.input(|i| i.viewport().focused == Some(true)) {
@@ -487,7 +479,6 @@ impl ImageJApp {
 
         // Subtitle bar
         ui.horizontal(|ui| {
-            ui.label(&subtitle);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("+").clicked() {
                     view.zoom_in();
@@ -500,6 +491,9 @@ impl ImageJApp {
                     view.pan = (0.0, 0.0);
                 }
                 ui.label(format!("{}%", (view.zoom * 100.0).round() as i32));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(&subtitle).truncate());
+                });
             });
         });
 
@@ -522,7 +516,7 @@ impl ImageJApp {
                             toggle_anim_image = Some(image_id);
                         }
                         ui.label(format!("c {}/{}", c_idx, max_c));
-                        if ui.add(egui::Slider::new(&mut c_idx, 1..=max_c)).changed() {
+                        if stack_slider(ui, &mut c_idx, max_c) {
                             new_position =
                                 Some((c_idx, current_pos.1 as i32, current_pos.2 as i32));
                         }
@@ -536,7 +530,7 @@ impl ImageJApp {
                             toggle_anim_image = Some(image_id);
                         }
                         ui.label(format!("z {}/{}", z_idx, max_z));
-                        if ui.add(egui::Slider::new(&mut z_idx, 1..=max_z)).changed() {
+                        if stack_slider(ui, &mut z_idx, max_z) {
                             new_position =
                                 Some((current_pos.0 as i32, z_idx, current_pos.2 as i32));
                         }
@@ -550,7 +544,7 @@ impl ImageJApp {
                             toggle_anim_image = Some(image_id);
                         }
                         ui.label(format!("t {}/{}", t_idx, max_t));
-                        if ui.add(egui::Slider::new(&mut t_idx, 1..=max_t)).changed() {
+                        if stack_slider(ui, &mut t_idx, max_t) {
                             new_position =
                                 Some((current_pos.0 as i32, current_pos.1 as i32, t_idx));
                         }
@@ -564,7 +558,7 @@ impl ImageJApp {
                             toggle_anim_image = Some(image_id);
                         }
                         ui.label(format!("Slice {}/{}", slice_idx, max_s));
-                        if ui.add(egui::Slider::new(&mut slice_idx, 1..=max_s)).changed() {
+                        if stack_slider(ui, &mut slice_idx, max_s) {
                             new_slice = Some(slice_idx);
                         }
                     });
