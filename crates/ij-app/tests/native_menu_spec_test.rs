@@ -464,6 +464,53 @@ fn invert_lut_menu_action_inverts_display_lut_without_dirtying_image() {
     );
 }
 
+fn native_menu_search_dirs(exe: &std::path::Path) -> Vec<std::path::PathBuf> {
+    // Cargo 1.100 places each test and dependency in its own build/<package>/<unit>/out.
+    // A stale deps/ from an older toolchain may still exist beside build/.
+    let output = exe.parent().expect("test executable has a parent");
+    if output.ends_with("deps") {
+        return vec![output.to_owned()];
+    }
+    let build = output
+        .ancestors()
+        .find(|ancestor| ancestor.ends_with("build"))
+        .unwrap_or_else(|| panic!("no cargo build directory above {}", exe.display()));
+    let mut search_dirs = Vec::new();
+    for package in std::fs::read_dir(build).unwrap().flatten() {
+        if let Ok(units) = std::fs::read_dir(package.path()) {
+            for unit in units.flatten() {
+                let out = unit.path().join("out");
+                if out.is_dir() {
+                    search_dirs.push(out);
+                }
+            }
+        }
+    }
+    search_dirs
+}
+
+#[test]
+fn native_menu_resolves_clean_cargo_artifact_layouts() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("debug");
+    let test_out = profile.join("build/ij-app/abc/out");
+    let egui_out = profile.join("build/egui/def/out");
+    std::fs::create_dir_all(&test_out).unwrap();
+    std::fs::create_dir_all(&egui_out).unwrap();
+    let exe = test_out.join("native_menu_spec_test-abc");
+    let dirs = native_menu_search_dirs(&exe);
+    assert!(dirs.contains(&test_out));
+    assert!(dirs.contains(&egui_out));
+
+    let deps = profile.join("deps");
+    std::fs::create_dir(&deps).unwrap();
+    assert_eq!(
+        native_menu_search_dirs(&deps.join("test-abc")),
+        [deps.clone()]
+    );
+    assert!(!native_menu_search_dirs(&exe).contains(&deps));
+}
+
 #[cfg(all(target_os = "macos", debug_assertions))]
 #[test]
 fn native_appkit_menu_and_unsaved_quit_smoke() {
@@ -474,24 +521,7 @@ fn native_appkit_menu_and_unsaved_quit_smoke() {
     let binary = temp.path().join("native_menu_smoke");
     std::fs::write(&source, NATIVE_MENU_SMOKE_SOURCE).unwrap();
     let exe = std::env::current_exe().unwrap();
-    let profile = exe
-        .ancestors()
-        .skip(1)
-        .find(|ancestor| ancestor.join("deps").is_dir() && ancestor.join("build").is_dir())
-        .unwrap_or_else(|| panic!("no cargo profile directory above {}", exe.display()));
-    let mut search_dirs = vec![profile.join("deps")];
-    if let Ok(packages) = std::fs::read_dir(profile.join("build")) {
-        for package in packages.filter_map(Result::ok) {
-            if let Ok(units) = std::fs::read_dir(package.path()) {
-                for unit in units.filter_map(Result::ok) {
-                    let out = unit.path().join("out");
-                    if out.is_dir() {
-                        search_dirs.push(out);
-                    }
-                }
-            }
-        }
-    }
+    let search_dirs = native_menu_search_dirs(&exe);
     let mut rustc = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
     rustc.arg("--edition=2024");
     for dir in &search_dirs {
