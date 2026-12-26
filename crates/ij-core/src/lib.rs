@@ -204,6 +204,8 @@ impl CompositeChannelDisplay {
 /// shared processor LUT and have `None` here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompositeDisplay {
+    #[serde(default)]
+    pub hidden: [bool; 8],
     pub mode: CompositeDisplayMode,
     pub channels: Vec<CompositeChannelDisplay>,
     /// CompositeImage.customLuts: whether channel LUTs were explicitly
@@ -257,6 +259,7 @@ impl CompositeDisplay {
         Self {
             mode,
             channels,
+            hidden: [false; 8],
             custom_luts: false,
         }
     }
@@ -1600,7 +1603,7 @@ pub(crate) fn plane_to_displayed_rgb(
 
 /// ImageProcessor.isPseudoColorLut (ImageProcessor.java 351-386). The active
 /// threshold case cannot occur because `Converter.java 55-56` resets it first.
-pub(crate) fn is_pseudo_color_lut(lut: &Lut256) -> bool {
+pub fn is_pseudo_color_lut(lut: &Lut256) -> bool {
     let mut r2 = i32::from(lut.r[0]);
     let mut g2 = i32::from(lut.g[0]);
     let mut b2 = i32::from(lut.b[0]);
@@ -1721,6 +1724,9 @@ pub struct ImageDocument {
     /// grayscale LUT; indexed-color planes carry their LUT in `PixelPlane`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_lut: Option<Lut256>,
+    /// ImagePlus `CurrentLUT` label, independent of the palette bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_lut_name: Option<String>,
     /// ImagePlus `CompositeProjection` property. `None` is the unset empty
     /// property observed before `InvertAllLuts` first runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1811,6 +1817,7 @@ impl ImageDocument {
             byte_lut_unscaled: false,
             byte_lut_range: None,
             display_lut: None,
+            current_lut_name: None,
             composite_projection: None,
             composite_display: None,
             calibration: Calibration::default(),
@@ -2496,6 +2503,19 @@ impl ImageDocument {
         true
     }
 
+    /// Reinterpret indexed bytes using the shared palette as a processor LUT.
+    pub fn restore_processor_lut(&mut self) {
+        let PixelPlane::Color256 { lut, .. } = self.plane() else {
+            return;
+        };
+        self.display_lut = Some((**lut).clone());
+        for plane in &mut self.slices {
+            if let PixelPlane::Color256 { pixels, .. } = plane {
+                *plane = PixelPlane::Gray8(std::mem::take(pixels));
+            }
+        }
+    }
+
     /// Crops every stack plane to the area selection's clipped bounds
     /// (Resizer.java 25-195, StackProcessor.java 137-152). A rectangular
     /// selection is cleared; oval and polygon selections move to (0, 0).
@@ -2538,6 +2558,9 @@ impl ImageDocument {
             .iter()
             .map(|plane| crop_plane(plane, source_width, x, y, width, height))
             .collect();
+        // Resizer replaces the stack, resetting ByteProcessor to GRAY8
+        // (ImagePlus.setProcessor2, ImagePlus.java 793-806).
+        self.restore_processor_lut();
         self.byte_lut_range = None;
         self.width = width;
         self.height = height;
@@ -2750,6 +2773,7 @@ impl ImageDocument {
             }
         }
         doc.display_lut = self.display_lut.clone();
+        doc.current_lut_name = self.current_lut_name.clone();
         doc.composite_projection = self.composite_projection;
         if let Some(composite) = &self.composite_display {
             if n_channels == self.n_channels && (n_channels > 1 || full_stack_duplicate) {

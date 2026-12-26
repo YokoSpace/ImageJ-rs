@@ -178,6 +178,15 @@ public final class UiProbe {
         return processor.getMin() + "," + processor.getMax();
     }
 
+    public static String imageType(String unused) {
+        return Integer.toString(currentImage().getType());
+    }
+
+    public static String setTypeToColor256(String unused) {
+        currentImage().setTypeToColor256();
+        return imageType(unused);
+    }
+
     public static String imageRenderedRgb(String unused) {
         ImagePlus image = currentImage();
         // ImageCanvas.paint updates the image before drawing. Batch images have no window.

@@ -13,6 +13,7 @@ pub struct ImageView {
     pub is_dragging: bool,
     pub drag_start_pixel: Option<(i32, i32)>,
     pub drag_current_pixel: Option<(i32, i32)>,
+    pub(crate) composite_first: [u8; 3],
     pub polygon_points: Vec<(i32, i32)>,
 }
 
@@ -80,6 +81,7 @@ impl ImageView {
             is_dragging: false,
             drag_start_pixel: None,
             drag_current_pixel: None,
+            composite_first: [0; 3],
             polygon_points: Vec::new(),
         }
     }

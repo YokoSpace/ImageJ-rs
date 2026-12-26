@@ -238,6 +238,7 @@ impl ImageJApp {
     pub fn render_dialogs(&mut self, ctx: &egui::Context) {
         self.render_transform_dialogs(ctx);
         self.render_zproject_dialog(ctx);
+        self.render_channels_tool(ctx);
         self.render_merge_channels_dialog(ctx);
         self.render_images_to_stack_dialog(ctx);
         self.render_stack_to_images_dialog(ctx);

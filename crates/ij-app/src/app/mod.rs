@@ -4,7 +4,7 @@ use crate::dialogs::{
     plugin_row_text, split_plugin_class_spec,
 };
 use crate::image_view::ImageView;
-use crate::pixel_render::document_to_rgba;
+use crate::pixel_render::render_document;
 use crate::stack_process::{
     PendingStackProcess, StackOperation, StackProcessChoice, StackProcessOutcome,
 };
@@ -37,6 +37,7 @@ mod close_guard;
 mod histogram_window;
 mod image_window;
 mod menu;
+mod channels;
 mod merge_channels_dialog;
 mod new_image_dialog;
 mod plugin_ops;

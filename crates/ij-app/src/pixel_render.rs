@@ -68,6 +68,10 @@ pub fn plane_to_rgba_with_lut(
 /// CompositeImage.updateImage (210-331) combines only the planes at the
 /// current Z/T. Color, Grayscale and single-channel images use the processor.
 pub fn document_to_rgba(doc: &ImageDocument) -> Vec<u8> {
+    render_document(doc, &mut [0; 3])
+}
+
+pub(crate) fn render_document(doc: &ImageDocument, previous: &mut [u8; 3]) -> Vec<u8> {
     if let Some(display) = &doc.composite_display
         && display.mode == CompositeDisplayMode::Composite
         && doc.n_channels > 1
@@ -82,8 +86,18 @@ pub fn document_to_rgba(doc: &ImageDocument) -> Vec<u8> {
                 CompositeProjection::Sum | CompositeProjection::Max => 0,
             };
             let mut rgba = vec![base; doc.width as usize * doc.height as usize * 4];
+            // CompositeImage.java 321-331 clears from index 1 when C1 is hidden.
+            if display.hidden[0] && projection != CompositeProjection::Invert {
+                rgba[..3].copy_from_slice(previous);
+            }
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel[3] = 255;
+            }
             let current = (doc.get_channel() - 1) as usize;
             for (index, (plane, channel)) in planes.iter().zip(&display.channels).enumerate() {
+                if display.hidden.get(index) == Some(&true) {
+                    continue;
+                }
                 let current_byte = index == current
                     && matches!(plane, PixelPlane::Gray8(_) | PixelPlane::Color256 { .. });
                 render_plane(
@@ -95,9 +109,11 @@ pub fn document_to_rgba(doc: &ImageDocument) -> Vec<u8> {
                     Some(projection),
                 );
             }
+            previous.copy_from_slice(&rgba[..3]);
             return rgba;
         }
     }
+    *previous = [0; 3];
     plane_to_rgba_with_lut(
         doc.plane(),
         doc.width,

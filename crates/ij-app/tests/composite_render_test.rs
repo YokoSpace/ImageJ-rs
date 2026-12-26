@@ -229,6 +229,7 @@ fn threshold_and_lut_changes_match_java_canvas_and_base_colors() {
     let dir = tempfile::tempdir().unwrap();
     for image_type in [
         "8-bit black",
+        "display-palette",
         "indexed",
         "16-bit black",
         "32-bit black",
@@ -239,7 +240,7 @@ fn threshold_and_lut_changes_match_java_canvas_and_base_colors() {
         let path = dir.path().join("threshold.tif");
         let channels = if image_type.ends_with("-mode") { 2 } else { 1 };
         let dimensions = if channels == 2 { "2,1,1" } else { "1" };
-        let (kind, palette) = if image_type == "indexed" {
+        let (kind, palette) = if matches!(image_type, "indexed" | "display-palette") {
             (
                 "8-bit black",
                 r#"
@@ -251,6 +252,11 @@ fn threshold_and_lut_changes_match_java_canvas_and_base_colors() {
         } else {
             (image_type, "")
         };
+        let mark = if image_type == "indexed" {
+            r#"call("tools.oracle.UiProbe.setTypeToColor256","");"#
+        } else {
+            ""
+        };
         let stdout = oracle(&format!(
             r#"
             newImage("source","{kind}",7,1,{dimensions});
@@ -259,8 +265,9 @@ fn threshold_and_lut_changes_match_java_canvas_and_base_colors() {
                 for(x=0;x<7;x++) setPixel(x,0,5+40*x+3*c);
                 setMinAndMax(24,211);
             }}
-            Stack.setChannel(1); {palette}
+            Stack.setChannel(1); {palette} {mark}
             saveAs("Tiff","{0}"); close(); open("{0}");
+            print("TYPE="+call("tools.oracle.UiProbe.imageType",""));
             emit("opened");
             setMinAndMax(24,211); setThreshold(48,135); emit("red");
             resetThreshold(); emit("reset");
@@ -287,7 +294,11 @@ fn threshold_and_lut_changes_match_java_canvas_and_base_colors() {
         check_canvas(&mut app, &ctx, &stdout, "opened");
         let original = app.session.active_doc().unwrap().slices.clone();
         if image_type == "indexed" {
+            assert!(stdout.lines().any(|line| line == "TYPE=3"));
             assert!(matches!(original[0], ij_core::PixelPlane::Color256 { .. }));
+        } else if image_type == "display-palette" {
+            assert!(stdout.lines().any(|line| line == "TYPE=0"));
+            assert!(matches!(original[0], ij_core::PixelPlane::Gray8(_)));
         }
         let threshold = Command::SetThreshold {
             lower: 48.0,
@@ -412,4 +423,205 @@ fn fractional_threshold_after_inversion_matches_each_java_processor() {
             check_canvas(&mut app, &ctx, &stdout, "red");
         }
     }
+}
+
+#[test]
+fn channels_tool_tracks_visibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mask.tif");
+    let stdout = oracle(&format!(
+        r#"
+        newImage("mask","8-bit composite-mode",3,1,3,1,1);
+        for(c=1;c<=3;c++) {{
+            Stack.setChannel(c);
+            for(x=0;x<3;x++) setPixel(x,0,c*40+x);
+        }}
+        Stack.setChannel(1);
+        saveAs("Tiff","{}");
+        masks=newArray("111","101","010","000","111");
+        for(i=0;i<masks.length;i++) {{
+            Stack.setActiveChannels(masks[i]);
+            print("step"+i+"="+call("tools.oracle.UiProbe.imageRenderedRgb",""));
+        }}
+        close(); open("{}");
+        Stack.setActiveChannels("010");
+        print("fresh="+call("tools.oracle.UiProbe.imageRenderedRgb",""));
+    "#,
+        path.display(),
+        path.display()
+    ));
+    let mut app = ImageJApp::new();
+    app.open_tiff_file(path.clone()).unwrap();
+    let ctx = Context::default();
+    check_canvas(&mut app, &ctx, &stdout, "step0");
+    let action = app
+        .build_native_menu_spec()
+        .iter()
+        .flat_map(|m| &m.children)
+        .flat_map(|m| &m.children)
+        .find(|m| m.label == "Channels Tool...")
+        .expect("missing Channels Tool in Image > Color")
+        .action
+        .unwrap();
+    app.perform(action, &ctx);
+
+    assert!(app.dialogs.channels_open);
+    let id = app.active_image_id().unwrap();
+    let before = app.session.active_doc().unwrap().slices.clone();
+    let mean = app.session.active_doc().unwrap().measure().unwrap().mean;
+    let tool = Context::default();
+    for (i, channels) in [vec![2], vec![1, 2, 3], vec![2], vec![1, 2, 3]]
+        .iter()
+        .enumerate()
+    {
+        for c in channels {
+            click_channel_control(&mut app, &tool, &format!("Channel {c}"));
+        }
+        check_canvas(&mut app, &ctx, &stdout, &format!("step{}", i + 1));
+        assert_eq!(
+            app.session.active_doc().unwrap().measure().unwrap().mean,
+            mean
+        );
+    }
+    assert_eq!(
+        app.session.macro_recorder.last().unwrap(),
+        "Stack.setActiveChannels(\"111\");"
+    );
+    assert_eq!(app.session.active_doc().unwrap().slices, before);
+    assert!(!app.session.is_dirty(id));
+    app.open_tiff_file(path).unwrap();
+    click_channel_control(&mut app, &tool, "Channel 1");
+    click_channel_control(&mut app, &tool, "Channel 3");
+    check_canvas(&mut app, &ctx, &stdout, "fresh");
+}
+
+fn click_channel_control(app: &mut ImageJApp, ctx: &Context, label: &str) {
+    let mut frame = |events| {
+        ctx.run(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| app.render_channels_content(ui));
+            },
+        )
+    };
+    frame(vec![]);
+    let output = frame(vec![]);
+    let pos = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing {label}"));
+    for pressed in [true, false] {
+        frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]);
+    }
+}
+
+#[test]
+fn channels_tool_modes_and_merge_follow_active_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("channels.tif");
+    let stdout = oracle(&format!(
+        r#"
+        newImage("channels","8-bit composite-mode",3,1,3,2,2);
+        Stack.setPosition(1,2,2);
+        for(c=1;c<=3;c++) {{
+            Stack.setChannel(c);
+            for(x=0;x<3;x++) setPixel(x,0,c*40+x);
+        }}
+        Stack.setChannel(1);
+        saveAs("Tiff","{}");
+        modes=newArray("Min","Invert","Max","Sum");
+        for(i=0;i<4;i++) {{
+            Property.set("CompositeProjection",modes[i]);
+            if(i==0||i==2) run("Invert LUTs");
+            Stack.setDisplayMode("composite");
+            print(modes[i]+"="+call("tools.oracle.UiProbe.imageRenderedRgb",""));
+        }}
+        Stack.setDisplayMode("color"); Stack.setChannel(2);
+        print("color="+call("tools.oracle.UiProbe.imageRenderedRgb",""));
+        Stack.setDisplayMode("grayscale"); Stack.setChannel(3);
+        print("gray="+call("tools.oracle.UiProbe.imageRenderedRgb",""));
+    "#,
+        path.display()
+    ));
+    let mut app = ImageJApp::new();
+    let ctx = Context::default();
+    let tool = Context::default();
+    let first = app.open_tiff_file(path.clone()).unwrap();
+    click_channel_control(&mut app, &tool, "Channel 1");
+    let second = app.open_tiff_file(path).unwrap();
+    app.navigate_position_active(1, 2, 2).unwrap();
+    let pixels = app.session.active_doc().unwrap().slices.clone();
+    let mut current = "Composite";
+    for (choice, tag) in [
+        ("Composite Min", "Min"),
+        ("Composite Invert", "Invert"),
+        ("Composite Max", "Max"),
+        ("Composite", "Sum"),
+        ("Color", "color"),
+        ("Grayscale", "gray"),
+    ] {
+        click_channel_control(&mut app, &tool, current);
+        click_channel_control(&mut app, &tool, choice);
+        current = choice;
+        if tag == "color" {
+            click_channel_control(&mut app, &tool, "Channel 2");
+        }
+        if tag == "gray" {
+            click_channel_control(&mut app, &tool, "Channel 3");
+        }
+        check_canvas(&mut app, &ctx, &stdout, tag);
+    }
+    assert_eq!(
+        app.session.macro_recorder.last().unwrap(),
+        "Stack.setChannel(3);"
+    );
+    assert_eq!(app.session.active_doc().unwrap().slices, pixels);
+    assert!(!app.session.is_dirty(second));
+    app.set_active_window(first).unwrap();
+    assert!(
+        app.session
+            .active_doc()
+            .unwrap()
+            .composite_display
+            .as_ref()
+            .unwrap()
+            .hidden[0]
+    );
+    app.perform(AppAction::MergeChannels, &ctx);
+    app.dialogs.merge_channels.as_mut().unwrap().options.sources[0] = Some(second);
+    assert_eq!(app.apply_merge_channels_dialog(&ctx), Ok(None));
+    assert!(app.dialogs.channels_open);
+    assert_eq!(app.active_image_id(), Some(second));
+    assert_eq!(
+        app.session
+            .active_doc()
+            .unwrap()
+            .composite_display
+            .as_ref()
+            .unwrap()
+            .mode,
+        ij_core::CompositeDisplayMode::Composite
+    );
+    app.session.close_image(first);
+    app.session.close_image(second);
+    let records = app.session.macro_recorder.clone();
+    let _ = tool.run(Default::default(), |ctx| app.render_dialogs(ctx));
+    assert_eq!(app.session.macro_recorder, records);
 }

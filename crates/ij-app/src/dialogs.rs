@@ -306,6 +306,7 @@ pub struct DialogState {
     /// image the command ran on (ZProjector.java 149-153).
     pub zproject_lut_pending: Option<ImageId>,
     pub images_to_stack: ImagesToStackDialog,
+    pub channels_open: bool,
     pub merge_channels: Option<MergeChannelsDialog>,
     pub merge_channels_defaults: ij_session::MergeChannelsOptions,
     /// ImagesToStack's static fields (ImagesToStack.java 22-28): the method,
@@ -371,6 +372,7 @@ impl DialogState {
             zproject_method: 0,
             zproject_lut_pending: None,
             images_to_stack: ImagesToStackDialog::default(),
+            channels_open: false,
             merge_channels: None,
             merge_channels_defaults: Default::default(),
             images_to_stack_method: 0,

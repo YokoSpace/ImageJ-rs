@@ -89,6 +89,18 @@ impl ImageJApp {
             sources: [None; 7],
             ..options
         };
+        let candidates: Vec<_> = options
+            .sources
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&id| {
+                self.session
+                    .get_image(id)
+                    .and_then(|d| d.composite_display.as_ref())
+                    .is_some_and(|d| d.mode != ij_core::CompositeDisplayMode::Composite)
+            })
+            .collect();
         let result = self
             .session
             .dispatch(Command::MergeChannels { options })
@@ -107,6 +119,15 @@ impl ImageJApp {
             self.activate_image_window(id, ctx)
                 .map_err(|e| e.to_string())?;
             return Ok(Some(id));
+        }
+        if let Some(id) = candidates.into_iter().find(|&id| {
+            self.session
+                .get_image(id)
+                .and_then(|d| d.composite_display.as_ref())
+                .is_some_and(|d| d.mode == ij_core::CompositeDisplayMode::Composite)
+        }) {
+            self.set_active_window(id).map_err(|e| e.to_string())?;
+            self.dialogs.channels_open = true;
         }
         Ok(None)
     }

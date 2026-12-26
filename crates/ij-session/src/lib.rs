@@ -1447,6 +1447,7 @@ impl Session {
                     .get_image_mut(id)
                     .and_then(|doc| doc.composite_display.as_mut())
                 {
+                    display.hidden.fill(false);
                     display.mode = ij_core::CompositeDisplayMode::Composite;
                 }
                 CommandOutcome::Updated

@@ -49,6 +49,7 @@ pub enum AppAction {
     /// `Image > Color > Invert LUTs` (`ij.jar:InvertAllLuts`).
     InvertLuts,
     SplitChannels,
+    ChannelsTool,
     MergeChannels,
     InvertStack,
     /// `Image > Stacks > Z Project...` (`ij.plugin.ZProjector`).
@@ -257,6 +258,7 @@ const IMAGE_LOOKUP_TABLES: &[MenuNode] = &[item("Invert LUT", None, AppAction::I
 const IMAGE_COLOR: &[MenuNode] = &[
     item("Split Channels", None, AppAction::SplitChannels),
     item("Merge Channels...", None, AppAction::MergeChannels),
+    item("Channels Tool...", Some("Shift+Z"), AppAction::ChannelsTool),
     item("Invert LUTs", None, AppAction::InvertLuts),
 ];
 const IMAGE_TRANSFORM: &[MenuNode] = &[
@@ -539,7 +541,7 @@ impl ImageJApp {
             // Set Measurements is a user-option dialog, not an image command:
             // ImageJ's Analyze menu enables it with no image open.
             NewImage | NewRamp | OpenTiff | Quit | InstalledPlugins | ToggleResults | About
-            | SetMeasurements | RoiManager => Ok(()),
+            | SetMeasurements | ChannelsTool | RoiManager => Ok(()),
             SaveResults | ClearResults | Summarize => {
                 if self.session.results.rows.is_empty() {
                     Err("No results to save, clear or summarize".into())
@@ -818,6 +820,7 @@ impl ImageJApp {
                 Err(error) => self.status_message = error.to_string(),
             },
             SplitChannels => self.run_split_channels(ctx),
+            ChannelsTool => self.dialogs.channels_open = true,
             MergeChannels => self.open_merge_channels_dialog(),
             InvertLuts => match self.session.dispatch(ij_session::Command::InvertLuts) {
                 Ok(_) => self.status_message = "Invert LUTs".into(),

@@ -734,14 +734,24 @@ fn encode_document_metadata(doc: &ImageDocument) -> Result<Option<(Vec<u8>, Vec<
     let write_luts = composite.is_some_and(|composite| {
         composite.custom_luts && composite.mode != ij_core::CompositeDisplayMode::Grayscale
     });
-    if !has_labels && !write_ranges && !write_luts && roi.is_none() && projection.is_none() {
+    let mut properties = Vec::new();
+    if let Some(mode) = projection {
+        properties.extend(["CompositeProjection", mode]);
+    }
+    if let Some(name) = doc.current_lut_name.as_deref() {
+        if name.is_empty() {
+            return Err(IoError::Malformed("empty CurrentLUT name".into()));
+        }
+        properties.extend(["CurrentLUT", name]);
+    }
+    if !has_labels && !write_ranges && !write_luts && roi.is_none() && properties.is_empty() {
         return Ok(None);
     }
     let types = u32::from(has_labels)
         + u32::from(write_ranges)
         + u32::from(write_luts)
         + u32::from(roi.is_some())
-        + u32::from(projection.is_some());
+        + u32::from(!properties.is_empty());
     let header_size = 4 + types * 8;
     let mut counts = Vec::new();
     counts.extend_from_slice(&header_size.to_le_bytes());
@@ -763,9 +773,9 @@ fn encode_document_metadata(doc: &ImageDocument) -> Result<Option<(Vec<u8>, Vec<
         data.extend_from_slice(&META_ROI.to_le_bytes());
         data.extend_from_slice(&1u32.to_le_bytes());
     }
-    if projection.is_some() {
+    if !properties.is_empty() {
         data.extend_from_slice(&META_PROPERTIES.to_le_bytes());
-        data.extend_from_slice(&2u32.to_le_bytes());
+        data.extend_from_slice(&(properties.len() as u32).to_le_bytes());
     }
     let mut payload = Vec::new();
     if has_labels {
@@ -806,14 +816,14 @@ fn encode_document_metadata(doc: &ImageDocument) -> Result<Option<(Vec<u8>, Vec<
         counts.extend_from_slice(&byte_len.to_le_bytes());
         payload.extend_from_slice(&roi);
     }
-    if let Some(projection) = projection {
-        for value in ["CompositeProjection", projection] {
-            let encoded: Vec<u16> = value.encode_utf16().collect();
-            counts.extend_from_slice(&(encoded.len() as u32 * 2).to_le_bytes());
-            for unit in encoded {
-                payload.extend_from_slice(&unit.to_le_bytes());
-            }
+    for value in properties {
+        let start = payload.len();
+        for unit in value.encode_utf16() {
+            payload.extend_from_slice(&unit.to_le_bytes());
         }
+        let len = u32::try_from(payload.len() - start)
+            .map_err(|_| IoError::TooLarge("image property exceeds TIFF limits".into()))?;
+        counts.extend_from_slice(&len.to_le_bytes());
     }
     data.extend_from_slice(&payload);
     Ok(Some((counts, data)))
@@ -861,7 +871,7 @@ fn encode_document_metadata(doc: &ImageDocument) -> Result<Option<(Vec<u8>, Vec<
 ///
 /// Not part of the Rust model and therefore not written: x/y/z origins, time
 /// units/frame interval/fps/loop, y/z units, density calibration (`cf`/
-/// `vunit`), overlays, and image properties other than `CompositeProjection`.
+/// `vunit`), overlays, and image properties other than `CompositeProjection` and `CurrentLUT`.
 pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoError> {
     let path = path.as_ref();
     let width = doc.width;
@@ -1511,7 +1521,9 @@ fn image_description(doc: &ImageDocument) -> Result<Option<String>, IoError> {
     }
 
     let mut sb = String::from("ImageJ=1.54u\n");
-    let mut has_metadata = false;
+    // Keep the ImageJ description even when a processor palette is the only metadata.
+    let mut has_metadata = matches!(first_plane, PixelPlane::Gray8(_))
+        && doc.current_display_lut().is_some_and(|lut| !lut.is_default());
     if stack_size > 1 {
         sb.push_str(&format!("images={stack_size}\n"));
         has_metadata = true;
@@ -2244,7 +2256,7 @@ fn read_color_map(bytes: &[u8], start: usize, le: bool) -> Result<Box<Lut256>, I
 ///
 /// Metadata that `ImageDocument` cannot represent is rejected instead of being
 /// dropped: image Info/plot metadata, overlay metadata, image properties other
-/// than `CompositeProjection`, and origin/time/yunit/zunit/density calibration keys.
+/// than `CompositeProjection` and `CurrentLUT`, and origin/time/yunit/zunit/density calibration keys.
 /// Non-composite per-channel LUT or differing range metadata is also rejected.
 /// A uniform non-composite per-channel display range is restored. A single
 /// `roi ` record is restored for rectangle, oval, polygon and line selections
@@ -2483,26 +2495,14 @@ pub fn load_tiff(path: impl AsRef<Path>) -> Result<ImageDocument, IoError> {
         declared_images.is_some() && !first_orientation && !first_compressed,
     )?;
     apply_imagej_metadata(&mut doc, &first_metadata, le)?;
-    // FileOpener keeps unmarked multichannel palettes as processor LUTs.
-    let restore_processor_lut = doc.n_channels > 1
-        && props.as_ref().is_some_and(|props| {
-            !props.get("8bitcolor").is_some_and(|value| value == "true")
-        });
-    if restore_processor_lut {
-        if let Some(processor_lut) = doc.slices.first().and_then(|plane| match plane {
-            PixelPlane::Color256 { lut, .. } => Some((**lut).clone()),
-            _ => None,
-        }) {
-            for plane in &mut doc.slices {
-                let pixels = match plane {
-                    PixelPlane::Color256 { pixels, .. } => Some(std::mem::take(pixels)),
-                    _ => None,
-                };
-                if let Some(pixels) = pixels {
-                    *plane = PixelPlane::Gray8(pixels);
-                }
-            }
-            doc.display_lut = Some(processor_lut);
+    // FileOpener.java 465-466 and ImagePlus.java 1422-1430 require both
+    // the type marker and a non-pseudocolor palette for COLOR_256.
+    if let (Some(props), PixelPlane::Color256 { lut, .. }) = (&props, doc.plane()) {
+        let indexed = props.get("8bitcolor").is_some_and(|value| value == "true")
+            && lut.is_color()
+            && !ij_core::is_pseudo_color_lut(lut);
+        if !indexed {
+            doc.restore_processor_lut();
         }
     }
     Ok(doc)
@@ -3294,24 +3294,27 @@ fn apply_imagej_metadata(
                 }
             }
             META_PROPERTIES => {
-                if entry.payloads.iter().all(|payload| payload.is_empty()) {
-                    continue;
-                }
                 if entry.payloads.len() % 2 != 0 {
                     return Err(IoError::Malformed(
                         "ImageJ TIFF image-property metadata is not key/value paired".into(),
                     ));
                 }
-                let mut projection = None;
                 for pair in entry.payloads.chunks_exact(2) {
                     let key = decode_metadata_utf16(&pair[0], le, "image-property key")?;
                     let value = decode_metadata_utf16(&pair[1], le, "image-property value")?;
-                    if key != "CompositeProjection" || projection.is_some() {
+                    if key == "CurrentLUT" {
+                        if value.is_empty() || doc.current_lut_name.is_some() {
+                            return Err(IoError::Malformed("empty or duplicate CurrentLUT".into()));
+                        }
+                        doc.current_lut_name = Some(value);
+                        continue;
+                    }
+                    if key != "CompositeProjection" || doc.composite_projection.is_some() {
                         return Err(IoError::UnsupportedFormat(format!(
                             "ImageJ TIFF contains image-property metadata (`{key}`) that ImageDocument cannot represent; refusing to drop it"
                         )));
                     }
-                    projection = Some(match value.as_str() {
+                    doc.composite_projection = Some(match value.as_str() {
                         "Sum" => CompositeProjection::Sum,
                         "Min" => CompositeProjection::Min,
                         "Max" => CompositeProjection::Max,
@@ -3323,7 +3326,6 @@ fn apply_imagej_metadata(
                         }
                     });
                 }
-                doc.composite_projection = projection;
             }
             other => {
                 return Err(IoError::UnsupportedFormat(format!(

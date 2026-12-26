@@ -574,7 +574,7 @@ impl ImageJApp {
         };
 
         if needs_upload {
-            let rgba = document_to_rgba(self.session.get_image(image_id).unwrap());
+            let rgba = render_document(self.session.get_image(image_id).unwrap(), &mut view.composite_first);
             let color_image =
                 ColorImage::from_rgba_unmultiplied([doc_w as usize, doc_h as usize], &rgba);
 

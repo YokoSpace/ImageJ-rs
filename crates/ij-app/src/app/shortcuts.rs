@@ -21,6 +21,11 @@ impl ImageJApp {
             return;
         }
 
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Z)) {
+            self.perform(AppAction::ChannelsTool, ctx);
+            return;
+        }
+
         // Quit: Cmd+Q or Ctrl+Q
         let quit = ctx.input_mut(|i| {
             i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)

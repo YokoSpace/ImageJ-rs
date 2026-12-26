@@ -13129,8 +13129,16 @@ fn parity_crop_float_rgb_and_indexed_pixels_match_java_oracle() {
     ] {
         doc.set_rect_roi(2, 1, 6, 4).unwrap();
         let oracle = bridge
-            .run_macro_on_image(&doc, "makeRectangle(2,1,6,4); run(\"Crop\");")
+            .run_macro_on_image(&doc, r#"
+                print("before="+call("tools.oracle.UiProbe.imageType",""));
+                makeRectangle(2,1,6,4); run("Crop");
+                print("after="+call("tools.oracle.UiProbe.imageType",""));
+            "#)
             .unwrap();
+        if name == "8-bit color" {
+            assert!(oracle.stdout.contains("before=3"), "{}", oracle.stdout);
+            assert!(oracle.stdout.contains("after=0"), "{}", oracle.stdout);
+        }
         let oracle_doc = oracle
             .output_image
             .expect("oracle must return saved TIFF");
@@ -13143,14 +13151,9 @@ fn parity_crop_float_rgb_and_indexed_pixels_match_java_oracle() {
             "{name}: crop dimensions differ"
         );
         if name == "8-bit color" {
-            assert_eq!(
-                match doc.plane() {
-                    PixelPlane::Color256 { lut, .. } => lut.as_ref(),
-                    other => panic!("expected Color256 after crop, got {other:?}"),
-                },
-                &lut,
-                "crop must keep the Color256 LUT"
-            );
+            assert!(matches!(doc.plane(), PixelPlane::Gray8(_)));
+            assert_eq!(doc.display_lut.as_ref(), Some(&lut));
+            assert_eq!(doc.display_lut, oracle_doc.display_lut);
         }
     }
 }
@@ -28216,6 +28219,10 @@ fn parity_indexed_auto_threshold_matches_java_for_slice_and_stack() {
     let doc = ImageDocument::new_stack("Indexed threshold", 7, 1, planes.to_vec()).unwrap();
     let path = temp_tiff("auto_threshold_indexed.tif");
     save_tiff(&path, &doc).unwrap();
+    let source_type = bridge
+        .run_macro_on_image(&doc, r#"print("TYPE="+call("tools.oracle.UiProbe.imageType",""));"#)
+        .unwrap();
+    assert_eq!(oracle_line(&source_type.stdout, "TYPE="), "TYPE=3");
     for (options, dark_background, stack) in [
         ("IsoData", false, false),
         ("IsoData dark", true, false),
@@ -28998,4 +29005,131 @@ fn parity_merge_channels_gray_first_rgb_extra_keeps_inputs() {
     assert_eq!(session.image_ids(), [g, r]);
     assert_eq!(session.active_image_id(), Some(r));
     assert!(session.macro_recorder.is_empty());
+}
+
+#[test]
+fn parity_current_lut_tiff() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let ramp = ImageDocument::new("ramp", 256, 1, PixelPlane::Gray8((0..=255).collect())).unwrap();
+    let probe = r#"print("NAME="+Property.get("CurrentLUT")+";MODE="+Property.get("CompositeProjection"));
+        getLut(r,g,b); getMinAndMax(lo,hi); print(lo,hi);
+        for(i=0;i<256;i++) print(i,r[i],g[i],b[i],getPixel(i,0));"#;
+    let source = bridge.run_macro_on_image(&ramp, &format!(
+        r#"run("Fire"); setMinAndMax(17,231); Property.set("CompositeProjection","Max"); {probe}"#
+    )).unwrap();
+    let mut doc = source.output_image.unwrap();
+    assert_eq!(doc.composite_projection, Some(CompositeProjection::Max));
+    let reopened = bridge.run_macro_on_image(&doc, probe).unwrap();
+    assert_eq!(source.stdout, reopened.stdout);
+    let inverted = bridge
+        .run_macro_on_image(&doc, &format!(r#"run("Invert LUT"); {probe}"#))
+        .unwrap();
+    doc.invert_lut().unwrap();
+    assert_eq!(
+        bridge.run_macro_on_image(&doc, probe).unwrap().stdout,
+        inverted.stdout
+    );
+    let reset = bridge
+        .run_macro_on_image(&doc, r#"run("Grays");"#)
+        .unwrap()
+        .output_image
+        .unwrap();
+    assert!(bridge
+        .run_macro_on_image(&reset, probe)
+        .unwrap()
+        .stdout
+        .contains("NAME=;MODE=Max"));
+}
+
+#[test]
+fn current_lut_tiff_rejects_unknown_keys_and_invalid_utf16() {
+    let path = temp_tiff("current-lut-invalid.tif");
+    let mut doc = ImageDocument::new("test", 1, 1, PixelPlane::Gray8(vec![0])).unwrap();
+    doc.current_lut_name = Some("実験".into());
+    save_tiff(&path, &doc).unwrap();
+    assert_eq!(
+        load_tiff(&path).unwrap().current_lut_name,
+        doc.current_lut_name
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    let key: Vec<_> = "CurrentLUT"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let offset = bytes.windows(key.len()).position(|w| w == key).unwrap();
+    for (index, unit) in [(offset, b'X' as u16), (offset + key.len(), 0xd800)] {
+        let mut corrupt = bytes.clone();
+        corrupt[index..index + 2].copy_from_slice(&unit.to_le_bytes());
+        std::fs::write(&path, corrupt).unwrap();
+        assert!(load_tiff(&path).is_err());
+    }
+}
+
+#[test]
+fn parity_tiff_processor_palette_type_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"
+import ij.*;
+import ij.io.FileSaver;
+import java.awt.image.IndexColorModel;
+import java.util.Arrays;
+
+public class PaletteType {
+    public static void main(String[] args) {
+        for (int n=1; n<=2; n++) for (int k=0; k<4; k++) {
+            String path = "DIR/"+n+"-"+k+".tif";
+            byte[] r=new byte[256], g=new byte[256], b=new byte[256];
+            for (int i=0; i<256; i++) {
+                r[i]=(byte)(k==0 ? 255-i : k==3 ? i : 37*i);
+                g[i]=(byte)(k==0 ? i : k==3 ? 0 : 107*i);
+                b[i]=(byte)(k==0 ? 7*i : k==3 ? 0 : 197*i);
+            }
+            IndexColorModel cm=new IndexColorModel(8,256,r,g,b);
+            ImageStack stack=new ImageStack(7,1,cm);
+            for (int s=0; s<n; s++)
+                stack.addSlice(null,new byte[]{(byte)(8+s),48,88,-128,-88,-48,-8});
+            ImagePlus imp=new ImagePlus("fixture",stack);
+            if (k>=2) imp.setTypeToColor256();
+            if (n==2) imp.getCalibration().pixelWidth=2;
+            if (!new java.io.File(path).exists() && !new FileSaver(imp).saveAsTiff(path))
+                throw new AssertionError(path);
+            ImagePlus read=IJ.openImage(path);
+            if (read.getType()!=(k==2 ? ImagePlus.COLOR_256 : ImagePlus.GRAY8)
+                || read.getStackSize()!=n || read.getCalibration().pixelWidth!=imp.getCalibration().pixelWidth
+                || read.getDisplayRangeMin()!=0 || read.getDisplayRangeMax()!=255)
+                throw new AssertionError(path+" type="+read.getType());
+            for (int s=1; s<=n; s++) {
+                if (!Arrays.equals((byte[])stack.getPixels(s),(byte[])read.getStack().getPixels(s)))
+                    throw new AssertionError(path+" pixels");
+                for (int i=0; i<256; i++)
+                    if (cm.getRGB(i)!=read.getStack().getProcessor(s).getColorModel().getRGB(i))
+                        throw new AssertionError(path+" LUT "+i);
+            }
+        }
+    }
+}
+"#.replace("DIR", dir.path().to_str().unwrap());
+    run_java_harness("PaletteType", &source);
+    for n in 1..=2 {
+        for k in 0..4 {
+            let path = dir.path().join(format!("{n}-{k}.tif"));
+            let doc = load_tiff(&path).unwrap();
+            for plane in &doc.slices {
+                assert_eq!(
+                    matches!(plane, PixelPlane::Color256 { .. }),
+                    k == 2,
+                    "{path:?}"
+                );
+            }
+            save_tiff(&path, &doc).unwrap();
+            assert_eq!(
+                std::fs::read(&path)
+                    .unwrap()
+                    .windows(14)
+                    .any(|w| w == b"8bitcolor=true"),
+                k == 2
+            );
+        }
+    }
+    run_java_harness("PaletteType", &source);
 }
