@@ -23,6 +23,25 @@ use thiserror::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ImageId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeChannelsOptions {
+    pub sources: [Option<ImageId>; 7],
+    pub create_composite: bool,
+    pub keep: bool,
+    pub ignore_luts: bool,
+}
+
+impl Default for MergeChannelsOptions {
+    fn default() -> Self {
+        Self {
+            sources: [None; 7],
+            create_composite: true,
+            keep: false,
+            ignore_luts: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NamedRoi {
     pub name: String,
@@ -240,6 +259,7 @@ pub enum Command {
     InvertLuts,
     /// Alt retains the input only for RGB images (ChannelSplitter.java 34-41).
     SplitChannels { keep_source: bool },
+    MergeChannels { options: MergeChannelsOptions },
     MakeRectRoi {
         x: i32,
         y: i32,
@@ -1386,6 +1406,56 @@ impl Session {
         }
         self.macro_recorder.push("run(\"Stack to Images\");".into());
         Ok(CommandOutcome::ImagesOpened(ids))
+    }
+
+    fn dispatch_merge_channels(
+        &mut self,
+        options: MergeChannelsOptions,
+    ) -> Result<CommandOutcome, SessionError> {
+        let mut inputs = [None; 7];
+        let mut args = Vec::new();
+        for (slot, id) in options.sources.iter().enumerate() {
+            if let Some(id) = id {
+                let doc = self.get_image(*id).ok_or(SessionError::NoActiveImage)?;
+                inputs[slot] = Some(doc);
+                args.push(format!("c{}={}", slot + 1, macro_option_value(&doc.title)));
+            }
+        }
+        for (enabled, flag) in [
+            (options.create_composite, "create"),
+            (options.keep, "keep"),
+            (options.ignore_luts, "ignore"),
+        ] {
+            if enabled {
+                args.push(flag.to_owned());
+            }
+        }
+        let result = ij_core::merge_channels(inputs, options.create_composite, options.ignore_luts)?;
+        let outcome = match result {
+            ij_core::ChannelMerge::Image(doc) => {
+                let output = self.insert_doc(doc);
+                if !options.keep {
+                    for id in options.sources.into_iter().flatten() {
+                        self.close_image(id);
+                    }
+                }
+                CommandOutcome::ImageOpened(output)
+            }
+            ij_core::ChannelMerge::ShowComposite(slot) => {
+                let id = options.sources[slot].ok_or(SessionError::NoActiveImage)?;
+                if let Some(display) = self
+                    .get_image_mut(id)
+                    .and_then(|doc| doc.composite_display.as_mut())
+                {
+                    display.mode = ij_core::CompositeDisplayMode::Composite;
+                }
+                CommandOutcome::Updated
+            }
+            ij_core::ChannelMerge::NoOutput => CommandOutcome::Updated,
+        };
+        self.macro_recorder
+            .push(format!("run(\"Merge Channels...\", \"{}\");", args.join(" ")));
+        Ok(outcome)
     }
 
     pub fn dispatch(&mut self, cmd: Command) -> Result<CommandOutcome, SessionError> {
@@ -2647,6 +2717,7 @@ impl Session {
                 self.dispatch_images_to_stack(ij_core::ImagesToStackOptions::default(), true)
             }
             Command::StackToImages => self.dispatch_stack_to_images(),
+            Command::MergeChannels { options } => self.dispatch_merge_channels(options),
             Command::SplitChannels { keep_source } => {
                 let source_id = self.active_image.ok_or(SessionError::NoActiveImage)?;
                 let source = self.images.get(&source_id).ok_or(SessionError::NoActiveImage)?;

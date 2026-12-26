@@ -28482,3 +28482,484 @@ fn parity_split_channels_grays_discards_only_single_plane_stack_label() {
     doc.set_position(2, 1, 1);
     assert_split_against_java(doc, setup, false);
 }
+
+fn assert_merge_against_java(
+    docs: Vec<ImageDocument>,
+    setup: &str,
+    slots: [usize; 7],
+    flags: &str,
+    expected_options: &str,
+) -> ImageDocument {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let oracle=bridge.eval_macro(&format!(r#"{setup}
+        run("Merge Channels...", "{expected_options}");
+        getDimensions(w,h,nc,nz,nt);getVoxelSize(px,py,pz,u);
+        print("OUT="+nImages+","+getTitle()+","+w+","+h+","+bitDepth()+","+nc+","+nz+","+nt+","+getSliceNumber());
+        print("CAL="+px+","+py+","+pz+","+u);
+        if(bitDepth()!=24) for(c=1;c<=nc;c++){{
+            Stack.setPosition(c,1,1);getLut(r,g,b);getMinAndMax(lo,hi);
+            table=""; for(j=0;j<256;j++) table=table+r[j]+","+g[j]+","+b[j]+";";
+            print("L"+c+"="+lo+","+hi+" "+table);
+        }}
+        for(k=1;k<=nSlices;k++){{
+            setSlice(k); p="";
+            for(x=0;x<w;x++)p=p+d2s(getPixel(x,0),0)+",";
+            print("P"+k+"="+p+getMetadata("Label")+"!");
+        }}"#)).unwrap();
+    let mut session = Session::new();
+    let ids: Vec<_> = docs.iter().map(|d| session.insert_doc(d.clone())).collect();
+    for id in &ids {
+        session.set_dirty(*id, true);
+    }
+    let options = ij_session::MergeChannelsOptions {
+        sources: slots.map(|i| i.checked_sub(1).map(|n| ids[n])),
+        create_composite: flags.contains("create"),
+        keep: flags.contains("keep"),
+        ignore_luts: flags.contains("ignore"),
+    };
+    let result = session.dispatch(Command::MergeChannels { options });
+    let Ok(CommandOutcome::ImageOpened(id)) = result else {
+        panic!(
+            "expected {} from {expected_options}, got {result:?}",
+            oracle_line(&oracle.stdout, "OUT=")
+        );
+    };
+    assert_eq!(session.active_image_id(), Some(id));
+    assert!(!session.is_dirty(id));
+    for (i, src) in ids.iter().enumerate() {
+        let retained = options.keep || !slots.contains(&(i + 1));
+        assert_eq!(session.get_image(*src), retained.then_some(&docs[i]));
+        assert_eq!(session.is_dirty(*src), retained);
+    }
+    assert_eq!(
+        session.macro_recorder,
+        [format!(
+            r#"run("Merge Channels...", "{expected_options}");"#
+        )]
+    );
+    let out = session.get_image(id).unwrap();
+    assert_eq!(
+        stack_convert_field(&oracle.stdout, "OUT"),
+        format!(
+            "{},{},{},{},{},{},{},{},{}",
+            session.image_ids().len(),
+            out.title,
+            out.width,
+            out.height,
+            out.plane().bit_depth(),
+            out.n_channels,
+            out.n_slices,
+            out.n_frames,
+            out.current_slice
+        ),
+        "{expected_options}"
+    );
+    let cal = &out.calibration;
+    assert_eq!(
+        stack_convert_calibration(&oracle.stdout, "CAL"),
+        (
+            cal.pixel_width,
+            cal.pixel_height,
+            cal.pixel_depth,
+            cal.unit.clone()
+        )
+    );
+    if out.plane().bit_depth() != 24 {
+        let display = out.composite_display.as_ref().unwrap();
+        assert_eq!(display.mode, CompositeDisplayMode::Composite);
+        assert_eq!(display.channels.len(), out.n_channels as usize);
+        for (i, ch) in display.channels.iter().enumerate() {
+            let lut = &ch.lut;
+            let entries: String = (0..256)
+                .map(|j| format!("{},{},{};", lut.r[j], lut.g[j], lut.b[j]))
+                .collect();
+            let key = format!("L{}", i + 1);
+            assert_eq!(
+                stack_convert_field(&oracle.stdout, &key),
+                format!(
+                    "{},{} {entries}",
+                    ch.display_range.min, ch.display_range.max
+                ),
+                "{expected_options} {key}"
+            );
+        }
+    } else {
+        assert!(out.composite_display.is_none());
+    }
+    for (i, plane) in out.slices.iter().enumerate() {
+        let mut data = String::new();
+        for x in 0..plane.len() {
+            let value = match plane {
+                PixelPlane::ColorRgb(rgb) => rgb[x] as i32,
+                _ => plane.sample_f64(x) as i32,
+            };
+            data.push_str(&format!("{value},"));
+        }
+        data.push_str(out.slice_labels[i].as_deref().unwrap_or(""));
+        data.push('!');
+        assert_eq!(
+            stack_convert_field(&oracle.stdout, &format!("P{}", i + 1)),
+            data,
+            "{expected_options}"
+        );
+    }
+    out.clone()
+}
+
+fn merge_test_sources(size: u32) -> (Vec<ImageDocument>, String) {
+    let mut docs = Vec::new();
+    let mut setup = String::new();
+    for (title, tag, step, second, third, lo, hi) in [
+        ("C1-cells.tif", "A", 25, 110, 235, 20, 202),
+        ("b two", "B", 30, 77, 187, 11, 233),
+    ] {
+        setup.push_str(&format!(r#"newImage("{title}","8-bit black",3,1,{size});
+            for(k=1;k<={size};k++){{
+                setSlice(k);setPixel(0,0,{step}*k);setPixel(1,0,{second});setPixel(2,0,{third});setMetadata("Label","{tag}-"+k);
+            }}setMinAndMax({lo},{hi});"#));
+        let planes = (1..=size)
+            .map(|k| PixelPlane::Gray8(vec![step * k as u8, second, third]))
+            .collect();
+        let mut doc = ImageDocument::new_stack(title, 3, 1, planes).unwrap();
+        doc.set_slice(size as i32).unwrap();
+        doc.slice_labels = (1..=size).map(|k| Some(format!("{tag}-{k}"))).collect();
+        doc.set_display_range(DisplayRange {
+            min: f64::from(lo),
+            max: f64::from(hi),
+        });
+        if docs.is_empty() {
+            setup.push_str(r#"setVoxelSize(1.5,2.5,3.5,"mm");"#);
+            doc.calibration.pixel_width = 1.5;
+            doc.calibration.pixel_height = 2.5;
+            doc.calibration.pixel_depth = 3.5;
+            doc.calibration.unit = "mm".into();
+        }
+        docs.push(doc);
+    }
+    (docs, setup)
+}
+
+#[test]
+fn parity_merge_channels_sparse_repeated_and_seven_slots() {
+    for (size, slots, flags, options) in [
+        (2, [1, 0, 2, 0, 0, 0, 0], "create keep", "c1=C1-cells.tif c3=[b two] create keep"),
+        (2, [1, 0, 2, 0, 0, 0, 0], "", "c1=C1-cells.tif c3=[b two]"),
+        (2, [0, 2, 2, 0, 0, 0, 2], "create", "c2=[b two] c3=[b two] c7=[b two] create"),
+        (1, [1, 2, 2, 1, 2, 2, 1], "create", "c1=C1-cells.tif c2=[b two] c3=[b two] c4=C1-cells.tif c5=[b two] c6=[b two] c7=C1-cells.tif create"),
+        (1, [0, 2, 0, 0, 1, 0, 0], "", "c2=[b two] c5=C1-cells.tif"),
+        (2, [1, 0, 0, 0, 2, 0, 0], "", "c1=C1-cells.tif c5=[b two]"),
+        (2, [0, 2, 0, 0, 0, 0, 0], "keep", "c2=[b two] keep"),
+    ] {
+        let (docs, setup) = merge_test_sources(size);
+        assert_merge_against_java(docs, &setup, slots, flags, options);
+    }
+}
+
+#[test]
+fn parity_merge_channels_luts_and_roundtrip() {
+    for (ignore, flags, options) in [
+        (
+            false,
+            "create keep",
+            "c1=C1-cells.tif c3=[b two] create keep",
+        ),
+        (
+            true,
+            "create ignore",
+            "c1=C1-cells.tif c3=[b two] create ignore",
+        ),
+    ] {
+        let (mut docs, mut setup) = merge_test_sources(2);
+        setup.push_str(r#"run("Green");"#);
+        let colors = CompositeDisplay::new(2, docs[1].display_range, CompositeDisplayMode::Color);
+        docs[1].display_lut = Some(colors.channels[1].lut.clone());
+        let out =
+            assert_merge_against_java(docs.clone(), &setup, [1, 0, 2, 0, 0, 0, 0], flags, options);
+        let mut session = Session::new();
+        session.insert_doc(out);
+        let CommandOutcome::ImagesOpened(ids) = session
+            .dispatch(Command::SplitChannels { keep_source: false })
+            .unwrap()
+        else {
+            panic!()
+        };
+        for (src, id) in docs.iter().zip(&ids) {
+            let recovered = session.get_image(*id).unwrap();
+            assert_eq!(src.slices, recovered.slices);
+            assert_eq!(src.slice_labels, recovered.slice_labels);
+            assert_eq!(src.display_range, recovered.display_range);
+        }
+        let b = session
+            .get_image(ids[1])
+            .unwrap()
+            .current_display_lut()
+            .unwrap();
+        assert_eq!(
+            (b.g[255], b.b[255]),
+            if ignore { (0, 255) } else { (255, 0) }
+        );
+    }
+}
+
+#[test]
+fn parity_merge_channels_mixed_depth_and_inverted_rgb() {
+    let (mut docs, mut setup) = merge_test_sources(2);
+    setup = setup.replacen("8-bit black", "16-bit black", 1);
+    setup.push_str(
+        r#"run("Invert LUT");newImage("float","32-bit black",3,1,2);
+        for (k=1;k<=2;k++){setSlice(k);setPixel(0,0,-0.25);setPixel(1,0,14.75);setPixel(2,0,40.25);}
+        setMinAndMax(-10,35);"#,
+    );
+    for plane in &mut docs[0].slices {
+        let PixelPlane::Gray8(v) = plane else {
+            panic!()
+        };
+        *plane = PixelPlane::Gray16(v.iter().copied().map(u16::from).collect());
+    }
+    docs[1].invert_lut().unwrap();
+    let mut float = ImageDocument::new_stack(
+        "float",
+        3,
+        1,
+        vec![PixelPlane::Gray32(vec![-0.25, 14.75, 40.25]); 2],
+    )
+    .unwrap();
+    float.set_display_range(DisplayRange {
+        min: -10.0,
+        max: 35.0,
+    });
+    docs.push(float);
+    assert_merge_against_java(
+        docs,
+        &setup,
+        [1, 2, 3, 0, 0, 0, 0],
+        "",
+        "c1=C1-cells.tif c2=[b two] c3=float",
+    );
+}
+
+#[test]
+fn parity_merge_channels_rgb_input_components_and_max_projection() {
+    let setup = r#"newImage("R","RGB black",3,1,1);setPixel(0,0,0x910204);setPixel(1,0,0x113355);setPixel(2,0,0xabcefe);
+        newImage("B","RGB black",3,1,1);setPixel(0,0,0x687952);setPixel(1,0,0x151212);setPixel(2,0,0xff6357);"#;
+    let docs = vec![
+        ImageDocument::new(
+            "R",
+            3,
+            1,
+            PixelPlane::ColorRgb(vec![0xff910204, 0xff113355, 0xffabcefe]),
+        )
+        .unwrap(),
+        ImageDocument::new(
+            "B",
+            3,
+            1,
+            PixelPlane::ColorRgb(vec![0xff687952, 0xff151212, 0xffff6357]),
+        )
+        .unwrap(),
+    ];
+    for (slots, flags, options) in [
+        (
+            [1, 0, 2, 0, 0, 0, 0],
+            "create keep",
+            "c1=R c3=B create keep",
+        ),
+        ([1, 0, 2, 0, 0, 0, 0], "", "c1=R c3=B"),
+        ([1, 0, 0, 2, 0, 0, 0], "create", "c1=R c4=B create"),
+        ([1, 0, 0, 2, 0, 0, 0], "", "c1=R c4=B"),
+    ] {
+        assert_merge_against_java(docs.clone(), setup, slots, flags, options);
+    }
+}
+
+#[test]
+fn parity_merge_channels_zt_order_and_forced_composite() {
+    let (mut docs, mut setup) = merge_test_sources(4);
+    setup.push_str(
+        r#"Stack.setDimensions(1,2,2);Stack.setPosition(1,2,2);
+        selectWindow("C1-cells.tif");Stack.setDimensions(1,2,2);Stack.setPosition(1,2,2);"#,
+    );
+    for doc in &mut docs {
+        doc.set_dimensions(1, 2, 2).unwrap();
+        doc.set_position(1, 2, 2);
+    }
+    let result = assert_merge_against_java(
+        docs,
+        &setup,
+        [2, 1, 0, 0, 0, 0, 0],
+        "keep",
+        "c1=[b two] c2=C1-cells.tif keep",
+    );
+    assert_eq!(result.position, [1, 1, 1]);
+}
+
+#[test]
+fn parity_merge_channels_validation_preserves_windows() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (width, size, depth, assign, options) in [
+        (1, 1, 8, false, "create"),
+        (2, 1, 8, true, "c1=a c2=b create"),
+        (1, 2, 8, true, "c1=a c2=b create"),
+        (1, 1, 16, true, "c1=a c2=b create"),
+    ] {
+        let setup = format!(
+            r#"newImage("a","8-bit black",1,1,1);newImage("b","{depth}-bit black",{width},1,{size});run("Merge Channels...", "{options}");"#
+        );
+        let Err(ij_bridge::BridgeError::MacroAborted { message, .. }) = bridge.eval_macro(&setup)
+        else {
+            panic!("expected rejection of {setup}")
+        };
+        let mut session = Session::new();
+        let a = session.insert_doc(gray8_doc("a", 1, 1, 1));
+        let plane = if depth == 8 {
+            PixelPlane::Gray8(vec![0; width as usize])
+        } else {
+            PixelPlane::Gray16(vec![0; width as usize])
+        };
+        let b =
+            session.insert_doc(ImageDocument::new_stack("b", width, 1, vec![plane; size]).unwrap());
+        let before = [
+            session.get_image(a).unwrap().clone(),
+            session.get_image(b).unwrap().clone(),
+        ];
+        let mut settings = ij_session::MergeChannelsOptions::default();
+        if assign {
+            settings.sources[0] = Some(a);
+            settings.sources[1] = Some(b);
+        }
+        let error = session
+            .dispatch(Command::MergeChannels { options: settings })
+            .unwrap_err();
+        let ij_session::SessionError::Core(CoreError::InvalidOperation(reason)) = error else {
+            panic!("{error:?}")
+        };
+        assert!(message.contains(reason), "{message} / {reason}");
+        assert_eq!(session.image_ids(), [a, b]);
+        assert_eq!(session.active_image_id(), Some(b));
+        assert_eq!(session.get_image(a), Some(&before[0]));
+        assert_eq!(session.get_image(b), Some(&before[1]));
+        assert!(session.macro_recorder.is_empty());
+    }
+}
+
+#[test]
+fn parity_merge_channels_hyperstack_rejections_and_mode_switch() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let plain = ImageDocument::new_stack("a", 1, 1, vec![PixelPlane::Gray8(vec![0]); 4]).unwrap();
+    let mut hyper = plain.clone();
+    hyper.title = "b".into();
+    hyper.set_dimensions(1, 2, 2).unwrap();
+    let mut multi = plain.clone();
+    multi.set_dimensions(2, 2, 1).unwrap();
+    multi.composite_display = Some(CompositeDisplay::new(
+        2,
+        multi.display_range,
+        CompositeDisplayMode::Composite,
+    ));
+    let rgb = ImageDocument::new_hyperstack(
+        "a",
+        1,
+        1,
+        vec![PixelPlane::ColorRgb(vec![0xff000000]); 4],
+        1,
+        2,
+        2,
+    )
+    .unwrap();
+    for (docs, setup) in [
+        (
+            vec![multi.clone()],
+            r#"newImage("a","8-bit composite-mode",1,1,2,2,1);"#,
+        ),
+        (
+            vec![rgb],
+            r#"newImage("a","RGB black",1,1,4);Stack.setDimensions(1,2,2);"#,
+        ),
+        (
+            vec![plain, hyper],
+            r#"newImage("a","8-bit black",1,1,4);newImage("b","8-bit black",1,1,4);Stack.setDimensions(1,2,2);"#,
+        ),
+    ] {
+        let names = if docs.len() == 1 { "c1=a" } else { "c1=a c2=b" };
+        let Err(ij_bridge::BridgeError::MacroAborted { message, .. }) = bridge.eval_macro(
+            &format!(r#"{setup}run("Merge Channels...", "{names} create");"#),
+        ) else {
+            panic!("expected rejection of {setup}")
+        };
+        let mut session = Session::new();
+        let mut options = ij_session::MergeChannelsOptions::default();
+        for (i, doc) in docs.iter().enumerate() {
+            options.sources[i] = Some(session.insert_doc(doc.clone()));
+        }
+        let error = session
+            .dispatch(Command::MergeChannels { options })
+            .unwrap_err();
+        let ij_session::SessionError::Core(CoreError::InvalidOperation(reason)) = error else {
+            panic!("{error:?}")
+        };
+        assert!(message.contains(reason), "{message} / {reason}");
+        for (id, doc) in session.image_ids().iter().zip(&docs) {
+            assert_eq!(session.get_image(*id), Some(doc));
+        }
+        assert_eq!(session.image_ids().len(), docs.len());
+        assert!(session.macro_recorder.is_empty());
+    }
+    let oracle=bridge.eval_macro(r#"newImage("a","8-bit color-mode",1,1,2,2,1);
+        run("Merge Channels...", "c1=a create");Stack.getDisplayMode(mode);print("MODE="+mode+","+nImages);"#).unwrap();
+    let mut session = Session::new();
+    multi.composite_display.as_mut().unwrap().mode = CompositeDisplayMode::Color;
+    let original = session.insert_doc(multi);
+    let mut options = ij_session::MergeChannelsOptions::default();
+    options.sources[0] = Some(original);
+    assert_eq!(
+        session
+            .dispatch(Command::MergeChannels { options })
+            .unwrap(),
+        CommandOutcome::Updated
+    );
+    let display = session
+        .get_image(original)
+        .unwrap()
+        .composite_display
+        .as_ref()
+        .unwrap();
+    let actual = format!("{:?},{}", display.mode, session.image_ids().len()).to_lowercase();
+    assert_eq!(stack_convert_field(&oracle.stdout, "MODE"), actual);
+}
+
+#[test]
+fn parity_merge_channels_gray_first_rgb_extra_keeps_inputs() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let oracle = bridge
+        .eval_macro(
+            r#"newImage("g","8-bit black",3,1,1);setPixel(0,0,31);
+        newImage("r","RGB black",3,1,1);setPixel(0,0,0xff0f04);
+        run("Merge Channels...", "c1=g c4=r");print("WINDOWS="+nImages+","+getTitle());"#,
+        )
+        .unwrap();
+    // ImageStack uses its first processor's depth. ChannelSplitter.splitRGB
+    // cannot cast the resulting byte stack, so ImageJ keeps both inputs.
+    assert_eq!(stack_convert_field(&oracle.stdout, "WINDOWS"), "2,r");
+    let mut session = Session::new();
+    let g = session
+        .insert_doc(ImageDocument::new("g", 3, 1, PixelPlane::Gray8(vec![31, 0, 0])).unwrap());
+    let r = session.insert_doc(
+        ImageDocument::new(
+            "r",
+            3,
+            1,
+            PixelPlane::ColorRgb(vec![0xffff0f04, 0xff000000, 0xff000000]),
+        )
+        .unwrap(),
+    );
+    let options = ij_session::MergeChannelsOptions {
+        sources: [Some(g), None, None, Some(r), None, None, None],
+        create_composite: false,
+        ..Default::default()
+    };
+    let result = session.dispatch(Command::MergeChannels { options });
+    assert!(result.is_err(), "expected no output, got {result:?}");
+    assert_eq!(session.image_ids(), [g, r]);
+    assert_eq!(session.active_image_id(), Some(r));
+    assert!(session.macro_recorder.is_empty());
+}

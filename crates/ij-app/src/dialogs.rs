@@ -3,6 +3,12 @@ use ij_session::ImageId;
 use std::path::PathBuf;
 use ij_core::transform::{Interpolation, RotateOptions};
 
+#[derive(Debug, Clone)]
+pub struct MergeChannelsDialog {
+    pub choices: Vec<(ImageId, String)>,
+    pub options: ij_session::MergeChannelsOptions,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RotateDialog {
     pub source: ImageId,
@@ -300,6 +306,8 @@ pub struct DialogState {
     /// image the command ran on (ZProjector.java 149-153).
     pub zproject_lut_pending: Option<ImageId>,
     pub images_to_stack: ImagesToStackDialog,
+    pub merge_channels: Option<MergeChannelsDialog>,
+    pub merge_channels_defaults: ij_session::MergeChannelsOptions,
     /// ImagesToStack's static fields (ImagesToStack.java 22-28): the method,
     /// bicubic, keep and titles-as-labels choices persist across runs outside
     /// a macro.
@@ -363,6 +371,8 @@ impl DialogState {
             zproject_method: 0,
             zproject_lut_pending: None,
             images_to_stack: ImagesToStackDialog::default(),
+            merge_channels: None,
+            merge_channels_defaults: Default::default(),
             images_to_stack_method: 0,
             images_to_stack_bicubic: false,
             images_to_stack_keep: false,

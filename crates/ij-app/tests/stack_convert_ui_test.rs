@@ -696,3 +696,119 @@ fn split_channels_menu_creates_views_and_observes_alt() {
     assert_eq!(app.session.image_ids(), ids);
     assert!(app.session.macro_recorder.is_empty());
 }
+
+#[test]
+fn merge_channels_color_menu_and_dialog() {
+    assert!(menu_contains(
+        MENU_TREE,
+        &["Image", "Color", "Merge Channels..."]
+    ));
+    let ctx = egui::Context::default();
+    let (mut app, ids) = app_with(vec![
+        gray8("C1-old", 1, 1, 31),
+        gray8("C2-old", 1, 1, 32),
+        gray8("C1-a b", 1, 1, 11),
+        gray8("C3-a b", 1, 1, 33),
+    ]);
+    app.perform(AppAction::MergeChannels, &ctx);
+    let dialog = app.dialogs.merge_channels.as_ref().unwrap();
+    assert_eq!(
+        dialog.options.sources,
+        [Some(ids[2]), None, Some(ids[3]), None, None, None, None]
+    );
+    assert!(dialog.options.create_composite && !dialog.options.keep && !dialog.options.ignore_luts);
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| app.render_merge_channels_content(ui));
+    });
+    app.dialogs.merge_channels.as_mut().unwrap().options.keep = true;
+    app.cancel_merge_channels_dialog();
+    assert_eq!(app.session.image_ids(), ids);
+    assert_eq!(app.session.macro_recorder, [r#"run("Merge Channels...");"#]);
+    app.perform(AppAction::MergeChannels, &ctx);
+    let dialog = app.dialogs.merge_channels.as_mut().unwrap();
+    assert!(!dialog.options.keep);
+    dialog.options.ignore_luts = true;
+    let id = app.apply_merge_channels_dialog(&ctx).unwrap().unwrap();
+    assert!(app.dialogs.merge_channels.is_none());
+    assert_eq!(app.session.image_ids(), [ids[0], ids[1], id]);
+    assert_eq!(app.session.active_image_id(), Some(id));
+    assert!(app.image_views.contains_key(&id));
+    assert_eq!(
+        app.session.macro_recorder,
+        [
+            r#"run("Merge Channels...");"#,
+            r#"run("Merge Channels...", "c1=[C1-a b] c3=[C3-a b] create ignore");"#
+        ]
+    );
+    app.perform(AppAction::MergeChannels, &ctx);
+    assert!(
+        app.dialogs
+            .merge_channels
+            .as_ref()
+            .unwrap()
+            .options
+            .ignore_luts
+    );
+}
+
+#[test]
+fn merge_channels_rgb_split_round_trip_and_closed_choice() {
+    let ctx = egui::Context::default();
+    let source = ImageDocument::new_stack(
+        "cell scan.tif",
+        2,
+        1,
+        vec![
+            PixelPlane::ColorRgb(vec![0xff003366, 0xffffff00]),
+            PixelPlane::ColorRgb(vec![0xffee1999, 0xff000102]),
+        ],
+    )
+    .unwrap();
+    let (mut app, _) = app_with(vec![source.clone()]);
+    app.perform(AppAction::SplitChannels, &ctx);
+    let ids = app.session.image_ids();
+    app.perform(AppAction::MergeChannels, &ctx);
+    let opts = &mut app.dialogs.merge_channels.as_mut().unwrap().options;
+    assert_eq!(
+        &opts.sources[..3],
+        &[Some(ids[0]), Some(ids[1]), Some(ids[2])]
+    );
+    opts.create_composite = false;
+    opts.keep = true;
+    let out = app.apply_merge_channels_dialog(&ctx).unwrap().unwrap();
+    assert_eq!(app.session.get_image(out).unwrap().slices, source.slices);
+    assert_eq!(app.session.image_ids().len(), 4);
+    app.perform(AppAction::MergeChannels, &ctx);
+    let opts = app.dialogs.merge_channels.as_ref().unwrap().options;
+    assert!(!opts.create_composite && opts.keep);
+    app.session.close_image(ids[1]);
+    let remaining = app.session.image_ids();
+    let records = app.session.macro_recorder.clone();
+    assert!(app.apply_merge_channels_dialog(&ctx).is_err());
+    assert_eq!(app.session.image_ids(), remaining);
+    assert_eq!(app.session.macro_recorder, records);
+}
+
+#[test]
+fn merge_channels_does_not_guess_without_first_channel_or_drop_a_lone_source() {
+    let ctx = egui::Context::default();
+    let (mut app, ids) = app_with(vec![gray8("green", 1, 1, 8), gray8("C3-a", 1, 1, 15)]);
+    app.perform(AppAction::MergeChannels, &ctx);
+    assert_eq!(
+        app.dialogs.merge_channels.as_ref().unwrap().options.sources,
+        [None; 7]
+    );
+    assert_eq!(
+        app.apply_merge_channels_dialog(&ctx).unwrap_err(),
+        "Requires at least one source image or stack."
+    );
+    assert_eq!(app.session.image_ids(), ids);
+    app.perform(AppAction::MergeChannels, &ctx);
+    app.dialogs.merge_channels.as_mut().unwrap().options.sources[2] = Some(ids[1]);
+    assert_eq!(app.apply_merge_channels_dialog(&ctx), Ok(None));
+    assert_eq!(app.session.image_ids(), ids);
+    assert_eq!(
+        app.session.macro_recorder,
+        [r#"run("Merge Channels...", "c3=C3-a create");"#]
+    );
+}

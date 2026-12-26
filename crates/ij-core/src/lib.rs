@@ -16,6 +16,7 @@ pub mod wand;
 pub mod zproject;
 
 pub use binary::StackBinaryOptions;
+pub use channels::{merge_channels, ChannelMerge};
 pub use contrast::{
     adjust_brightness, adjust_contrast, adjust_max, adjust_min, auto_contrast_range,
     default_contrast_range, reset, set_min_and_max,
