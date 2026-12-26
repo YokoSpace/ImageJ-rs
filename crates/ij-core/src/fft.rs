@@ -1,4 +1,4 @@
-use crate::{Calibration, CoreError, ImageDocument, Lut256, PixelPlane};
+use crate::{Calibration, CoreError, DensityCalibration, ImageDocument, Lut256, PixelPlane};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fht {
@@ -7,6 +7,7 @@ pub struct Fht {
     height: u32,
     depth: u8,
     calibration: Calibration,
+    spectrum_density: Option<DensityCalibration>,
     lut: Option<Lut256>,
     rgb: Option<Vec<u32>>,
     data: Vec<f32>,
@@ -74,6 +75,9 @@ impl Fht {
             height,
             depth,
             calibration: src.calibration.clone(),
+            // FFT.java 291 assigns the source calibration to an 8-bit
+            // spectrum. Calibration.setImage drops it if depth changes.
+            spectrum_density: if depth == 8 { src.density.clone() } else { None },
             lut,
             rgb,
             data,
@@ -101,6 +105,7 @@ impl Fht {
             .collect();
         let mut doc = ImageDocument::new("", n as u32, n as u32, PixelPlane::Gray8(ps))?;
         doc.calibration = self.calibration.clone();
+        doc.density = self.spectrum_density.clone();
         Ok(doc)
     }
     pub fn inverse_float(&self) -> Result<ImageDocument, CoreError> {
@@ -113,6 +118,12 @@ impl Fht {
         pixels.truncate(w * self.height as usize);
         let mut doc = ImageDocument::new("", self.width, self.height, PixelPlane::Gray32(pixels))?;
         doc.calibration = self.calibration.clone();
+        // On conversion to float, Calibration.setImage keeps the value unit.
+        doc.density = self.spectrum_density.as_ref().map(|density| DensityCalibration {
+            coefficients: Vec::new(),
+            unit: density.unit.clone(),
+            zero_clip: false,
+        });
         Ok(doc)
     }
 }

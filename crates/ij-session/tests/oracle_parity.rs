@@ -29911,6 +29911,60 @@ public class FftProbe {
 }
 
 #[test]
+fn fft_static_density_calibration_matches_java() {
+    let output = run_java_harness(
+        "FftDensity",
+        r#"
+import ij.ImagePlus;
+import ij.measure.Calibration;
+import ij.plugin.FFT;
+import ij.process.ByteProcessor;
+import ij.process.ShortProcessor;
+
+public class FftDensity {
+    public static void main(String[] args) {
+        for (int depth : new int[]{8, 16}) {
+            ImagePlus source = new ImagePlus("src",
+                depth == 8 ? new ByteProcessor(4, 4) : new ShortProcessor(4, 4));
+            source.getCalibration().pixelWidth = 2.5;
+            source.getCalibration().setFunction(Calibration.STRAIGHT_LINE, new double[]{10, 2}, "OD");
+            ImagePlus spectrum = FFT.forward(source);
+            ImagePlus inverse = FFT.inverse(spectrum);
+            for (ImagePlus result : new ImagePlus[]{spectrum, inverse}) {
+                Calibration cal = result.getCalibration();
+                System.out.printf(java.util.Locale.ROOT, "%d %s %.1f %.1f%n",
+                    result.getBitDepth(), cal.getValueUnit(), cal.getCValue(3), cal.pixelWidth);
+            }
+        }
+        System.exit(0);
+    }
+}
+"#,
+    );
+    let mut actual = Vec::new();
+    for plane in [PixelPlane::Gray8(vec![0; 16]), PixelPlane::Gray16(vec![0; 16])] {
+        let mut doc = ImageDocument::new("src", 4, 4, plane).unwrap();
+        doc.calibration.pixel_width = 2.5;
+        doc.density = Some(ij_core::DensityCalibration {
+            coefficients: vec![10.0, 2.0],
+            unit: "OD".into(),
+            zero_clip: false,
+        });
+        let transform = ij_core::fft::Fht::forward(&doc).unwrap();
+        for result in [transform.spectrum().unwrap(), transform.inverse_float().unwrap()] {
+            let unit = result.density.as_ref().map_or("Gray Value", |d| d.unit.as_str());
+            actual.push(format!(
+                "{} {unit} {:.1} {:.1}",
+                result.plane().bit_depth(),
+                result.density_value(3.0),
+                result.calibration.pixel_width,
+            ));
+        }
+    }
+    assert_eq!(actual.join("\n"), output.trim());
+}
+
+#[test]
 fn density_tiff_statistics_and_signed_sum() {
     let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
     let dir = tempfile::tempdir().unwrap();
