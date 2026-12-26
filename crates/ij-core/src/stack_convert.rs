@@ -219,10 +219,6 @@ pub enum StackConvertError {
     /// (StackEditor.java 245-248).
     #[error("\"Convert Stack to Images\" requires a stack")]
     StackRequired,
-    /// This unit does not implement Java's composite/hyperstack branch
-    /// (StackEditor.java 262-270); flattening C/Z/T silently would be wrong.
-    #[error("Stack to Images does not support hyperstacks or composite images")]
-    UnsupportedHyperstack,
     /// The output document could not be built (invalid dimensions or plane
     /// lengths); unreachable for well-formed inputs.
     #[error("core error: {0}")]
@@ -961,16 +957,13 @@ fn generated_title(source: &ImageDocument, n: usize) -> String {
     format!("{}-{:04}", short_title(&source.title), n % 10000)
 }
 
-/// `StackEditor.convertStackToImages` (StackEditor.java 240-310) for a plain
+/// `StackEditor.convertStackToImages` (StackEditor.java 240-310) for a
 /// stack. Every slice becomes a single-slice document with the stack's
 /// calibration and display range; the caller closes the source and owns
 /// window-title uniquification.
 pub fn stack_to_images(source: &ImageDocument) -> Result<Vec<ImageDocument>, StackConvertError> {
     if source.stack_size() < 2 {
         return Err(StackConvertError::StackRequired);
-    }
-    if source.is_hyperstack() {
-        return Err(StackConvertError::UnsupportedHyperstack);
     }
     let mut images = Vec::with_capacity(source.slices.len());
     for (index, plane) in source.slices.iter().enumerate() {

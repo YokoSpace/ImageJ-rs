@@ -266,6 +266,14 @@ impl Default for MathDefaults {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct StackAxisDialog {
+    pub source: ImageId,
+    pub axis: ij_core::stack_edit::StackAxis,
+    pub delete: bool,
+    pub prepend: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DialogState {
     pub rotate: Option<RotateDialog>,
@@ -299,6 +307,7 @@ pub struct DialogState {
     pub new_image_defaults: NewImageDefaults,
     pub math: Option<MathDialog>,
     pub math_defaults: MathDefaults,
+    pub stack_axis: Option<StackAxisDialog>,
     pub zproject: ZProjectDialog,
     /// ZProjector persists the chosen method via `Prefs.set(METHOD_KEY, ...)`
     /// (ZProjector.java 26-27, 173); modeled per app run.
@@ -369,6 +378,7 @@ impl DialogState {
             new_image_defaults: NewImageDefaults::default(),
             math: None,
             math_defaults: MathDefaults::default(),
+            stack_axis: None,
             zproject: ZProjectDialog::default(),
             zproject_method: 0,
             zproject_lut_pending: None,

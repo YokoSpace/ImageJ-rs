@@ -654,18 +654,6 @@ impl ImageJApp {
                         _ => Err("Binary conversion requires a grayscale image".into()),
                     },
                     RunPluginFilter if self.is_plugin_filter_running() => Err("A PlugInFilter is already executing".into()),
-                    // StackEditor routes a hyperstack or composite to the
-                    // C/Z/T dialog (StackEditor.java 31-34, 54-57), which
-                    // P4.4d2 owns. A C- or T-only stack would grow that axis
-                    // instead of Z, so it is disabled too.
-                    AddSlice | DeleteSlice if !doc.supports_stack_axis_edit() => {
-                        Err(ij_core::CoreError::UnsupportedStackAxisEdit {
-                            channels: doc.n_channels,
-                            slices: doc.n_slices,
-                            frames: doc.n_frames,
-                        }
-                        .to_string())
-                    }
                     _ => Ok(()),
                 }
             }
@@ -885,10 +873,14 @@ impl ImageJApp {
                 // IJ.altKeyDown() inserts the blank slice before the current
                 // one (StackEditor.java 42).
                 let insert_before_current = ctx.input(|input| input.modifiers.alt);
-                let _ = self.add_slice_active(insert_before_current);
+                if !self.open_stack_axis_dialog(false) {
+                    let _ = self.add_slice_active(insert_before_current);
+                }
             }
             DeleteSlice => {
-                let _ = self.delete_slice_active();
+                if !self.open_stack_axis_dialog(true) {
+                    let _ = self.delete_slice_active();
+                }
             }
             ImagesToStack => {
                 self.open_images_to_stack_dialog();

@@ -18045,7 +18045,10 @@ fn session_binary_conversion_rejects_rgb_images_and_stacks() {
     assert!(session
         .dispatch(Command::ConvertToMask { black_background: false, stack_options: None })
         .is_err());
+}
 
+#[test]
+fn session_binary_conversion_accepts_indexed_stack_without_options() {
     let mut session = Session::new();
     session.insert_doc(
         ImageDocument::new_stack(
@@ -18059,9 +18062,10 @@ fn session_binary_conversion_rejects_rgb_images_and_stacks() {
         )
         .unwrap(),
     );
-    assert!(session
+    session
         .dispatch(Command::ConvertToMask { black_background: false, stack_options: None })
-        .is_err());
+        .unwrap();
+    assert_eq!(session.active_doc().unwrap().slices, vec![PixelPlane::Gray8(vec![255; 16]); 2]);
 }
 
 // ---------------------------------------------------------------------------
@@ -23022,52 +23026,321 @@ public class AddSlicePixelTypes {
 /// (StackEditor.java 31-34, 54-57), which P4.4d2 owns. P4.4b must reject it
 /// instead of flattening the axis.
 #[test]
-fn add_and_delete_slice_reject_hyperstack_and_ct_stacks() {
-    let mut session = Session::new();
-    let planes: Vec<PixelPlane> = (0..4)
-        .map(|i| PixelPlane::Gray8(vec![i as u8; 6]))
-        .collect();
-    let mut doc = ImageDocument::new_stack("hyper", 3, 2, planes).unwrap();
-    doc.set_dimensions(2, 2, 1).unwrap();
-    let id = session.insert_doc(doc);
-    let before = session.get_image(id).unwrap().clone();
-
-    for command in [
-        Command::AddSlice {
-            insert_before_current: false,
+fn parity_axis_edit_last_composite_channel_then_stack_to_images() {
+    use ij_core::{CompositeDisplay, CompositeDisplayMode};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let java=bridge.eval_macro(r#"newImage("a","8-bit black",2,2,3);Stack.setDimensions(3,1,1);
+        run("Make Composite","display=Composite");
+        Stack.setPosition(1,1,1);setMinAndMax(11,100);Stack.setPosition(2,1,1);setMinAndMax(22,200);
+        Stack.setPosition(3,1,1);run("Delete Slice","delete=channel");
+        Stack.getPosition(c,z,t);print("POS="+c+","+z+","+t+","+getSliceNumber());
+        run("Stack to Images");
+        for(i=1;i<=2;i++){selectImage(i);getLut(r,g,b);getMinAndMax(m,x);print("C"+i+"="+r[255]+","+g[255]+","+b[255]+","+m+","+x);}"#).unwrap();
+    let mut doc =
+        ImageDocument::new_hyperstack("a", 2, 2, vec![PixelPlane::Gray8(vec![0; 4]); 3], 3, 1, 1)
+            .unwrap();
+    let mut display = CompositeDisplay::new(
+        3,
+        DisplayRange {
+            min: 11.,
+            max: 100.,
         },
-        Command::DeleteSlice,
-    ] {
-        let error = session.dispatch(command).unwrap_err();
-        assert!(
-            error.to_string().contains("hyperstack"),
-            "unexpected Rust error: {error}"
-        );
-        assert_eq!(session.get_image(id).unwrap(), &before, "state preserved");
-    }
-    assert!(!session.is_dirty(id));
-    assert!(session.macro_recorder.is_empty());
-
-    // A channel-only stack (C=N, Z=1, T=1) is not an ImageJ hyperstack, but
-    // editing it would grow the channel axis, so it is rejected too.
-    let mut session = Session::new();
-    let planes: Vec<PixelPlane> = (0..3)
-        .map(|i| PixelPlane::Gray8(vec![i as u8; 6]))
-        .collect();
-    let mut doc = ImageDocument::new_stack("channels", 3, 2, planes).unwrap();
-    doc.set_dimensions(3, 1, 1).unwrap();
-    let id = session.insert_doc(doc);
-    let before = session.get_image(id).unwrap().clone();
-    let error = session
-        .dispatch(Command::AddSlice {
-            insert_before_current: false,
-        })
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("hyperstack"),
-        "unexpected Rust error: {error}"
+        CompositeDisplayMode::Composite,
     );
-    assert_eq!(session.get_image(id).unwrap(), &before, "state preserved");
+    display.channels[1].display_range = DisplayRange {
+        min: 22.,
+        max: 200.,
+    };
+    doc.composite_display = Some(display);
+    doc.set_position(3, 1, 1);
+    let mut session = Session::new();
+    let id = session.insert_doc(doc);
+    session.dispatch(Command::DeleteSlice).unwrap();
+    let out = session.get_image(id).unwrap();
+    assert_eq!(
+        oracle_line(&java.stdout, "POS="),
+        format!(
+            "POS={},{},{},{}",
+            out.get_channel(),
+            out.get_slice(),
+            out.get_frame(),
+            out.current_slice
+        )
+    );
+    let (split, _, ids) = stack_to_images_session(out);
+    assert_eq!(ids.len(), 2);
+    for (i, id) in ids.iter().enumerate() {
+        let image = split.get_image(*id).unwrap();
+        let lut = image.display_lut.as_ref().unwrap();
+        let key = format!("C{}=", i + 1);
+        assert_eq!(
+            oracle_line(&java.stdout, &key),
+            format!(
+                "{key}{},{},{},{},{}",
+                lut.r[255],
+                lut.g[255],
+                lut.b[255],
+                image.display_range.min,
+                image.display_range.max
+            )
+        );
+    }
+}
+
+#[test]
+fn parity_axis_edit_order_labels_position_and_undo() {
+    use ij_core::stack_edit::StackAxis;
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for axis in StackAxis::ALL {
+        for (delete, prepend) in [(false, false), (false, true), (true, false)] {
+            for (c, z, t) in [(1, 2, 1), (2, 3, 2)] {
+                let (name, key) = if delete {
+                    ("Delete", "delete")
+                } else {
+                    ("Add", "add")
+                };
+                let suffix = if prepend { " prepend" } else { "" };
+                let statement =
+                    format!(r#"run("{name} Slice", "{key}={}{suffix}");"#, axis.label());
+                let java=bridge.eval_macro(&format!(r#"newImage("a","8-bit black",2,2,12);
+                    for(i=1;i<=12;i++){{setSlice(i);setPixel(0,0,i);setMetadata("Label","p"+i);}}
+                    Stack.setDimensions(2,3,2); Stack.setPosition({c},{z},{t});
+                    {statement}
+                    getDimensions(w,h,C,Z,T);Stack.getPosition(c,z,t);
+                    print("OUT="+C+","+Z+","+T+","+c+","+z+","+t+","+getSliceNumber());
+                    for(i=1;i<=nSlices;i++){{setSlice(i);v=getPixel(0,0);label="";if(v>0)label=getMetadata("Label");print("P"+i+"="+v+","+label);}}"#)).unwrap();
+                let mut doc = ImageDocument::new_hyperstack(
+                    "a",
+                    2,
+                    2,
+                    (1..=12)
+                        .map(|i| PixelPlane::Gray8(vec![i, 0, 0, 0]))
+                        .collect(),
+                    2,
+                    3,
+                    2,
+                )
+                .unwrap();
+                doc.slice_labels = (1..=12).map(|i| Some(format!("p{i}"))).collect();
+                doc.calibration.pixel_width = 0.25;
+                doc.set_position(c, z, t);
+                doc.save_snapshot();
+                let mut session = Session::new();
+                let id = session.insert_doc(doc);
+                session
+                    .dispatch(Command::EditStackAxis {
+                        axis,
+                        delete,
+                        prepend,
+                    })
+                    .unwrap();
+                let out = session.get_image(id).unwrap();
+                assert_eq!(
+                    oracle_line(&java.stdout, "OUT="),
+                    format!(
+                        "OUT={},{},{},{},{},{},{}",
+                        out.n_channels,
+                        out.n_slices,
+                        out.n_frames,
+                        out.get_channel(),
+                        out.get_slice(),
+                        out.get_frame(),
+                        out.current_slice
+                    ),
+                    "{statement}"
+                );
+                for (i, plane) in out.slices.iter().enumerate() {
+                    let PixelPlane::Gray8(bytes) = plane else {
+                        panic!()
+                    };
+                    let prefix = format!("P{}=", i + 1);
+                    assert_eq!(
+                        oracle_line(&java.stdout, &prefix),
+                        format!(
+                            "{prefix}{},{}",
+                            bytes[0],
+                            out.slice_labels[i].as_deref().unwrap_or("")
+                        ),
+                        "{statement}"
+                    );
+                }
+                assert_eq!(out.calibration.pixel_width, 0.25);
+                assert!(out.snapshot.is_none());
+                assert!(session.is_dirty(id));
+                assert_eq!(session.macro_recorder, [statement]);
+            }
+        }
+    }
+}
+
+#[test]
+fn parity_axis_edit_channel_lut_and_range() {
+    use ij_core::{stack_edit::StackAxis, CompositeDisplay, CompositeDisplayMode};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let java=bridge.eval_macro(r#"newImage("a","8-bit black",2,2,4);
+        Stack.setDimensions(2,2,1);run("Make Composite","display=Composite");
+        Stack.setPosition(1,1,1);setMinAndMax(11,100);Stack.setPosition(2,1,1);setMinAndMax(22,200);
+        Stack.setPosition(1,1,1);run("Add Slice","add=channel");
+        for(i=1;i<=3;i++){Stack.setPosition(i,1,1);getLut(r,g,b);getMinAndMax(m,x);print("C"+i+"="+r[255]+","+g[255]+","+b[255]+","+m+","+x);}
+        Stack.setPosition(2,1,1);run("Delete Slice","delete=channel");
+        for(i=1;i<=2;i++){Stack.setPosition(i,1,1);getLut(r,g,b);getMinAndMax(m,x);print("D"+i+"="+r[255]+","+g[255]+","+b[255]+","+m+","+x);}"#).unwrap();
+    let mut doc =
+        ImageDocument::new_hyperstack("a", 2, 2, vec![PixelPlane::Gray8(vec![0; 4]); 4], 2, 2, 1)
+            .unwrap();
+    let mut display = CompositeDisplay::new(
+        2,
+        DisplayRange {
+            min: 11.,
+            max: 100.,
+        },
+        CompositeDisplayMode::Composite,
+    );
+    display.channels[1].display_range = DisplayRange {
+        min: 22.,
+        max: 200.,
+    };
+    doc.composite_display = Some(display);
+    for (delete, prefix) in [(false, "C"), (true, "D")] {
+        if delete {
+            doc.set_position(2, 1, 1);
+        }
+        doc.edit_stack_axis(StackAxis::Channel, delete, false)
+            .unwrap();
+        for (i, ch) in doc
+            .composite_display
+            .as_ref()
+            .unwrap()
+            .channels
+            .iter()
+            .enumerate()
+        {
+            let key = format!("{prefix}{}=", i + 1);
+            assert_eq!(
+                oracle_line(&java.stdout, &key),
+                format!(
+                    "{key}{},{},{},{},{}",
+                    ch.lut.r[255],
+                    ch.lut.g[255],
+                    ch.lut.b[255],
+                    ch.display_range.min,
+                    ch.display_range.max
+                )
+            );
+        }
+    }
+    let unchanged = doc.clone();
+    assert!(doc.edit_stack_axis(StackAxis::Frame, true, false).is_err());
+    assert_eq!(doc, unchanged);
+}
+
+#[test]
+fn parity_axis_edit_plain_channel_and_time_stacks() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (c, t) in [(3, 1), (1, 3)] {
+        let java=bridge.eval_macro(&format!(r#"newImage("a","8-bit black",2,2,3);
+        Stack.setDimensions({c},1,{t});Stack.setPosition(2,1,2);
+        setKeyDown("alt");run("Add Slice");setKeyDown("none");
+        getDimensions(w,h,C,Z,T);print("ADD="+C+","+Z+","+T+","+getSliceNumber());
+        run("Delete Slice");getDimensions(w,h,C,Z,T);print("DEL="+C+","+Z+","+T+","+getSliceNumber());"#)).unwrap();
+        let mut doc = ImageDocument::new_hyperstack(
+            "a",
+            2,
+            2,
+            vec![PixelPlane::Gray8(vec![1; 4]); 3],
+            c,
+            1,
+            t,
+        )
+        .unwrap();
+        doc.set_position(2, 1, 2);
+        let mut session = Session::new();
+        let id = session.insert_doc(doc);
+        for (key, command) in [
+            (
+                "ADD=",
+                Command::AddSlice {
+                    insert_before_current: true,
+                },
+            ),
+            ("DEL=", Command::DeleteSlice),
+        ] {
+            session.dispatch(command).unwrap();
+            let out = session.get_image(id).unwrap();
+            assert_eq!(
+                oracle_line(&java.stdout, key),
+                format!(
+                    "{key}{},{},{},{}",
+                    out.n_channels, out.n_slices, out.n_frames, out.current_slice
+                )
+            );
+        }
+    }
+}
+#[test]
+fn parity_stack_to_images_hyperstack_planes() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let oracle = stack_to_images_oracle(
+        &bridge,
+        r#"newImage("hyper","8-bit black",2,2,8);
+        for(i=1;i<=8;i++){setSlice(i);setPixel(0,0,i);}
+        Stack.setDimensions(2,2,2);"#,
+        dir.path(),
+    );
+    let source = ImageDocument::new_hyperstack(
+        "hyper",
+        2,
+        2,
+        (1..=8)
+            .map(|i| PixelPlane::Gray8(vec![i, 0, 0, 0]))
+            .collect(),
+        2,
+        2,
+        2,
+    )
+    .unwrap();
+    let (session, _, ids) = stack_to_images_session(&source);
+    assert_stack_to_images_matches(&oracle, dir.path(), &session, &ids, "C/Z/T");
+}
+
+#[test]
+fn parity_axis_edit_default_and_alt() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let java = bridge
+        .eval_macro(
+            r#"newImage("hyper","8-bit black",2,2,8);
+        Stack.setDimensions(2,2,2);Stack.setPosition(2,1,2);
+        setKeyDown("alt");run("Add Slice","add=slice");setKeyDown("none");
+        getDimensions(w,h,c,z,t);print("OUT="+c+","+z+","+t+","+getSliceNumber());"#,
+        )
+        .unwrap();
+    let mut source = ImageDocument::new_hyperstack(
+        "hyper",
+        2,
+        2,
+        vec![PixelPlane::Gray8(vec![1; 4]); 8],
+        2,
+        2,
+        2,
+    )
+    .unwrap();
+    source.set_position(2, 1, 2);
+    let mut session = Session::new();
+    let id = session.insert_doc(source);
+    session
+        .dispatch(Command::AddSlice {
+            insert_before_current: true,
+        })
+        .unwrap();
+    let result = session.get_image(id).unwrap();
+    assert_eq!(
+        oracle_line(&java.stdout, "OUT="),
+        format!(
+            "OUT={},{},{},{}",
+            result.n_channels, result.n_slices, result.n_frames, result.current_slice
+        )
+    );
+    assert_eq!(result.slices[2], PixelPlane::Gray8(vec![0; 4]));
 }
 
 #[test]
@@ -29245,4 +29518,94 @@ public class PaletteType {
         }
     }
     run_java_harness("PaletteType", &source);
+}
+
+#[test]
+fn parity_indexed_stack_apply_matches_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let lut = Lut256 {
+        r: (0..=255u8).map(|i| i.wrapping_mul(37)).collect(),
+        g: (0..=255u8).map(|i| i.wrapping_mul(107)).collect(),
+        b: (0..=255u8).map(|i| i.wrapping_mul(197)).collect(),
+    };
+    let planes = [8, 14].map(|start| PixelPlane::Color256 {
+        pixels: (0..7).map(|x| start + 40 * x).collect(),
+        lut: Box::new(lut.clone()),
+    });
+    let doc = ImageDocument::new_stack("indexed", 7, 1, planes.to_vec()).unwrap();
+    for flags in ["", "black", "only", "calculate", "calculate only black", "calculate black"] {
+        let mut doc = doc.clone();
+        if flags == "calculate black" {
+            // A fixed first-slice threshold would select every pixel here.
+            if let PixelPlane::Color256 { pixels, .. } = &mut doc.slices[1] {
+                *pixels = vec![4, 6, 8, 10, 14, 20, 34];
+            }
+        }
+        let oracle = bridge
+            .run_macro_on_image(
+                &doc,
+                &format!(
+                    r#"
+            print("TYPE="+call("tools.oracle.UiProbe.imageType",""));
+            setAutoThreshold("IsoData");
+            run("Convert to Mask", "method=IsoData background=Light {flags}");
+            print("MASK="+call("tools.oracle.UiProbe.imageType",""));
+            print("LUT="+call("tools.oracle.UiProbe.lutState","0,255"));
+            for (z=1; z<=nSlices; z++) {{
+                setSlice(z); s="";
+                for (x=0; x<7; x++) s=s+d2s(getPixel(x,0),0)+",";
+                print("Z"+z+"="+s);
+            }}
+        "#
+                ),
+            )
+            .unwrap();
+        let out = &oracle.stdout;
+        assert_eq!(oracle_line(out, "TYPE="), "TYPE=3");
+        assert_eq!(oracle_line(out, "MASK="), "MASK=0");
+        let mut session = Session::new();
+        session.insert_doc(doc.clone());
+        session
+            .dispatch(Command::AutoThreshold {
+                method: "IsoData".into(),
+                dark_background: false,
+                histogram_16: false,
+                stack: false,
+            })
+            .unwrap();
+        session
+            .dispatch(Command::ConvertToMask {
+                black_background: flags.contains("black"),
+                stack_options: Some(ij_core::StackBinaryOptions {
+                    method: "IsoData".into(),
+                    background: "Light".into(),
+                    calculate: flags.contains("calculate"),
+                    only_current: flags.contains("only"),
+                }),
+            })
+            .unwrap();
+        let actual = session.active_doc().unwrap();
+        assert_eq!(actual.slices.len(), 2);
+        assert!(actual.threshold.is_none());
+        let inverted = actual
+            .display_lut
+            .as_ref()
+            .is_some_and(|lut| lut.is_inverted());
+        assert!(
+            oracle_line(out, "LUT=").starts_with(&format!("LUT=inv={inverted};color=false;")),
+            "{flags}: {out}"
+        );
+        for (z, plane) in actual.slices.iter().enumerate() {
+            let PixelPlane::Gray8(pixels) = plane else {
+                panic!("{flags}: {plane:?}")
+            };
+            let prefix = format!("Z{}=", z + 1);
+            let values: String = pixels.iter().map(|p| format!("{p},")).collect();
+            assert_eq!(
+                oracle_line(out, &prefix),
+                format!("{prefix}{values}"),
+                "{flags}"
+            );
+        }
+    }
 }

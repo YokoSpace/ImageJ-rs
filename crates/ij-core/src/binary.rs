@@ -149,6 +149,7 @@ impl ImageDocument {
     pub fn convert_stack_to_binary(
         &mut self,
         options: &StackBinaryOptions,
+        black_background: bool,
     ) -> Result<(), CoreError> {
         // AutoThreshover method validation happens inside setAutoThreshold
         // in Java; validating first avoids dropping the undo state for an
@@ -166,7 +167,7 @@ impl ImageDocument {
             // and requires an 8-bit stack (Thresholder.java 127-131).
             use_local = false;
             let current = self.current_slice_index_for_binary();
-            if !matches!(self.slices[current], PixelPlane::Gray8(_)) {
+            if !matches!(self.slices[current], PixelPlane::Gray8(_) | PixelPlane::Color256 { .. }) {
                 return Err(CoreError::Gray8StackRequiredForOnlyCurrentSlice);
             }
         }
@@ -177,6 +178,20 @@ impl ImageDocument {
         self.snapshot_byte_lut_unscaled = None;
         self.snapshot_lut = None;
 
+        // Thresholder.java 214-228, 244-249, 387: the palette belongs to
+        // the whole stack, even when applyTable targets just one slice.
+        if matches!(self.plane(), PixelPlane::Color256 { .. }) {
+            for plane in &mut self.slices {
+                if let PixelPlane::Color256 { pixels, .. } = plane {
+                    *plane = PixelPlane::Gray8(std::mem::take(pixels));
+                }
+            }
+            self.byte_lut_range = None;
+            self.byte_lut_unscaled = false;
+            self.display_range = crate::DisplayRange { min: 0.0, max: 255.0 };
+            self.display_lut = (!one_slice && !black_background)
+                .then(|| crate::Lut256::default().inverted());
+        }
         if use_local {
             self.convert_stack_to_binary_slice_local(method, dark_background)
         } else {

@@ -268,43 +268,46 @@ fn delete_slice_action_on_a_single_image_reports_the_java_error() {
 }
 
 #[test]
-fn add_and_delete_slice_are_disabled_for_hyperstacks_and_ct_stacks() {
+fn hyperstack_axis_dialog_and_cancel() {
     let mut app = ImageJApp::new();
-    let planes: Vec<PixelPlane> = (0..4)
-        .map(|value| PixelPlane::Gray8(vec![value as u8; 6]))
-        .collect();
-    let mut doc = ImageDocument::new_stack("hyper", 3, 2, planes).unwrap();
+    let mut doc = gray8_stack("hyper", &[1, 2, 3, 4]);
     doc.set_dimensions(2, 2, 1).unwrap();
-    let id = app.session.insert_doc(doc);
+    let id = app.session.insert_doc(doc.clone());
     app.set_active_window(id).unwrap();
-
     for action in [AppAction::AddSlice, AppAction::DeleteSlice] {
-        let reason = app
-            .action_enabled(action)
-            .expect_err("hyperstack editing is P4.4d2");
-        assert!(reason.contains("hyperstack"), "unexpected reason: {reason}");
+        app.action_enabled(action).unwrap();
+        perform_with_modifiers(&mut app, action, Modifiers::ALT);
+        let dialog = app.dialogs.stack_axis.unwrap();
+        assert_eq!(dialog.axis, ij_core::stack_edit::StackAxis::Slice);
+        assert!(!dialog.prepend);
+        assert_eq!(dialog.delete, action == AppAction::DeleteSlice);
+        app.resolve_stack_axis_dialog(false);
+        assert_eq!(app.session.get_image(id).unwrap(), &doc);
+        assert!(!app.session.is_dirty(id));
     }
-    let before = app.session.get_image(id).unwrap().clone();
-    perform_with_modifiers(&mut app, AppAction::AddSlice, Modifiers::NONE);
     assert_eq!(
-        app.session.get_image(id).unwrap(),
-        &before,
-        "state preserved"
+        app.session.macro_recorder,
+        [r#"run("Add Slice");"#, r#"run("Delete Slice");"#]
     );
-    assert!(app.session.macro_recorder.is_empty());
-
-    // A channel-only stack is not an ImageJ hyperstack but editing it would
-    // grow the channel axis, so it is disabled too.
-    let mut app = ImageJApp::new();
-    let planes: Vec<PixelPlane> = (0..3)
-        .map(|value| PixelPlane::Gray8(vec![value as u8; 6]))
-        .collect();
-    let mut doc = ImageDocument::new_stack("channels", 3, 2, planes).unwrap();
-    doc.set_dimensions(3, 1, 1).unwrap();
-    let id = app.session.insert_doc(doc);
-    app.set_active_window(id).unwrap();
-    assert!(app.action_enabled(AppAction::AddSlice).is_err());
-    assert!(app.action_enabled(AppAction::DeleteSlice).is_err());
+    perform_with_modifiers(&mut app, AppAction::AddSlice, Modifiers::ALT);
+    let dialog = app.dialogs.stack_axis.as_mut().unwrap();
+    dialog.axis = ij_core::stack_edit::StackAxis::Frame;
+    dialog.prepend = true;
+    app.resolve_stack_axis_dialog(true);
+    assert_eq!(slice_values(&app, id), vec![0, 0, 0, 0, 1, 2, 3, 4]);
+    assert!(app.session.is_dirty(id));
+    assert_eq!(
+        app.session.macro_recorder.last().unwrap(),
+        r#"run("Add Slice", "add=frame prepend");"#
+    );
+    perform_with_modifiers(&mut app, AppAction::DeleteSlice, Modifiers::NONE);
+    app.dialogs.stack_axis.as_mut().unwrap().axis = ij_core::stack_edit::StackAxis::Frame;
+    app.resolve_stack_axis_dialog(true);
+    assert_eq!(slice_values(&app, id), vec![1, 2, 3, 4]);
+    assert_eq!(
+        app.session.macro_recorder.last().unwrap(),
+        r#"run("Delete Slice", "delete=frame");"#
+    );
 }
 
 #[test]

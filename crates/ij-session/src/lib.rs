@@ -439,13 +439,18 @@ pub enum Command {
     /// `Image > Stacks > Add Slice` (`ij.plugin.StackEditor("add")`,
     /// StackEditor.java 30-49). `insert_before_current` is `IJ.altKeyDown()`:
     /// the blank slice goes in front of the current slice instead of after it.
-    /// Hyperstacks and C/T stacks are rejected rather than flattened.
+    /// Hyperstacks use the default dialog axis and ignore Alt.
     AddSlice {
         insert_before_current: bool,
     },
     /// `Image > Stacks > Delete Slice` (`ij.plugin.StackEditor("delete")`,
     /// StackEditor.java 51-71). Deleting the last remaining slice is an error.
     DeleteSlice,
+    EditStackAxis {
+        axis: ij_core::stack_edit::StackAxis,
+        delete: bool,
+        prepend: bool,
+    },
     /// `Image > Duplicate...` (Duplicator.java 36-135). `title: None` asks
     /// for a `WindowManager.getUniqueName`-style title; an explicit title is
     /// used verbatim. `duplicate_stack` copies the whole stack or the
@@ -2356,9 +2361,37 @@ impl Session {
                 self.macro_recorder.push("run(\"Crop\");".into());
                 Ok(CommandOutcome::Updated)
             }
+            Command::EditStackAxis {
+                axis,
+                delete,
+                prepend,
+            } => {
+                self.active_doc_mut()?
+                    .edit_stack_axis(axis, delete, prepend)?;
+                self.mark_active_dirty();
+                let (name, key) = if delete {
+                    ("Delete", "delete")
+                } else {
+                    ("Add", "add")
+                };
+                let suffix = if prepend && !delete { " prepend" } else { "" };
+                self.macro_recorder.push(format!(
+                    r#"run("{name} Slice", "{key}={}{suffix}");"#,
+                    axis.label()
+                ));
+                Ok(CommandOutcome::Updated)
+            }
             Command::AddSlice {
                 insert_before_current,
             } => {
+                if self.active_doc()?.axis_dialog_required(false) {
+                    let axis = ij_core::stack_edit::StackAxis::default_for(self.active_doc()?);
+                    return self.dispatch(Command::EditStackAxis {
+                        axis,
+                        delete: false,
+                        prepend: false,
+                    });
+                }
                 self.active_doc_mut()?.add_slice(insert_before_current)?;
                 self.mark_active_dirty();
                 // StackEditor records no options, and Recorder.saveCommand
@@ -2368,6 +2401,14 @@ impl Session {
                 Ok(CommandOutcome::Updated)
             }
             Command::DeleteSlice => {
+                if self.active_doc()?.axis_dialog_required(true) {
+                    let axis = ij_core::stack_edit::StackAxis::default_for(self.active_doc()?);
+                    return self.dispatch(Command::EditStackAxis {
+                        axis,
+                        delete: true,
+                        prepend: false,
+                    });
+                }
                 self.active_doc_mut()?.delete_slice()?;
                 self.mark_active_dirty();
                 self.macro_recorder.push("run(\"Delete Slice\");".into());
@@ -3332,7 +3373,7 @@ impl Session {
                 // convertStackToBinary keeps it (Thresholder.java 333-410).
                 self.save_roi();
             }
-            self.active_doc_mut()?.convert_stack_to_binary(&options)?;
+            self.active_doc_mut()?.convert_stack_to_binary(&options, black_background)?;
             self.mark_active_dirty();
             // GenericDialog smart recording: Default choices are omitted
             // (Thresholder.java 124-133) and checked checkboxes record

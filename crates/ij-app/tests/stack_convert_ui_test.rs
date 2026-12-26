@@ -433,7 +433,7 @@ fn stack_to_images_over_30_slices_asks_for_confirmation() {
 }
 
 #[test]
-fn stack_to_images_rejects_hyperstack_without_flattening() {
+fn stack_to_images_splits_hyperstack_in_plane_order() {
     let ctx = egui::Context::default();
     let hyper = ImageDocument::new_hyperstack(
         "hyper",
@@ -452,12 +452,19 @@ fn stack_to_images_rejects_hyperstack_without_flattening() {
     .unwrap();
     let (mut app, ids) = app_with(vec![hyper]);
     app.perform(AppAction::StackToImages, &ctx);
-    // Composite/hyperstack conversion needs P4.4d2; the command must fail
-    // explicitly instead of silently flattening C/Z/T.
-    assert!(app.dialogs.last_error.is_some());
-    assert_eq!(app.session.image_ids(), ids);
-    assert_eq!(app.session.get_image(ids[0]).unwrap().stack_size(), 4);
-    assert!(app.session.macro_recorder.is_empty());
+    assert!(app.dialogs.last_error.is_none());
+    assert!(app.session.get_image(ids[0]).is_none());
+    assert_eq!(app.session.image_ids().len(), 4);
+    for (i, id) in app.session.image_ids().into_iter().enumerate() {
+        assert_eq!(
+            app.session.get_image(id).unwrap().plane(),
+            &PixelPlane::Gray8(vec![i as u8 + 1; 4])
+        );
+    }
+    assert_eq!(
+        app.session.macro_recorder.last().unwrap(),
+        r#"run("Stack to Images");"#
+    );
 }
 
 #[test]
