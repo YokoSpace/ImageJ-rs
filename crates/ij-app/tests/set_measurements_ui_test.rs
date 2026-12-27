@@ -95,7 +95,6 @@ fn dialog_defaults_match_imagej_startup_state() {
         unsupported,
         [
             ("Feret's diameter", MeasurementFlags::FERET),
-            ("Display label", MeasurementFlags::LABELS),
             ("Invert Y coordinates", MeasurementFlags::INVERT_Y),
             ("Add to overlay", MeasurementFlags::ADD_TO_OVERLAY),
             ("NaN empty cells", MeasurementFlags::NAN_EMPTY_CELLS),
@@ -245,6 +244,40 @@ fn enabling_stddev_and_median_adds_their_results_columns() {
         [" ", "Area", "Mean", "StdDev", "Min", "Max", "Median"]
     );
     assert_eq!(grid[1].len(), grid[0].len());
+}
+
+#[test]
+fn display_label_checkbox_controls_first_measurement_and_clear() {
+    let ctx = Context::default();
+    let mut app = ImageJApp::new();
+    app.open_ramp_8bit("measure", 8, 8).unwrap();
+    app.perform(AppAction::SetMeasurements, &ctx);
+    click_option(&ctx, &mut app, "Display label");
+    assert!(app.set_measurements.contains(MeasurementFlags::LABELS));
+    click_button(&ctx, &mut app, "OK");
+    assert_eq!(
+        app.session.macro_recorder.last().map(String::as_str),
+        Some(r#"run("Set Measurements...", "area mean min display redirect=None decimal=3");"#)
+    );
+
+    for _ in 0..2 {
+        app.perform(AppAction::Measure, &ctx);
+        let grid = app.results_grid_cells();
+        assert_eq!(grid.len(), 2);
+        assert_eq!(grid[0][1], "Label");
+        assert_eq!(grid[1][1], "measure");
+        let tsv = app.session.results.to_tsv();
+        assert_eq!(tsv.lines().nth(1).unwrap(), grid[1].join("\t"));
+        app.perform(AppAction::ClearResults, &ctx);
+    }
+
+    app.perform(AppAction::SetMeasurements, &ctx);
+    assert!(app.set_measurements.contains(MeasurementFlags::LABELS));
+    click_option(&ctx, &mut app, "Display label");
+    click_button(&ctx, &mut app, "OK");
+    app.perform(AppAction::Measure, &ctx);
+    assert_eq!(app.results_grid_cells()[0][1], "Area");
+    assert!(!app.session.results.to_tsv().contains("\tLabel\t"));
 }
 
 #[test]

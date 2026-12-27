@@ -121,7 +121,7 @@ pub const SET_MEASUREMENTS_OPTIONS: [SetMeasurementsOption; 24] = [
     SetMeasurementsOption {
         label: "Display label",
         flag: MeasurementFlags::LABELS,
-        supported: NOT_SUPPORTED,
+        supported: SUPPORTED,
     },
     SetMeasurementsOption {
         label: "Invert Y coordinates",
