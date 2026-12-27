@@ -13,6 +13,8 @@ jobs:
       - name: Wrapper failure-path tests
         run: bash docker/tests/ci-errors.sh
       - name: Desktop check
+        env:
+          RUST_TEST_THREADS: '2'
         run: ./docker/ci check ij-app new_image_ui_test file_new_menu_wires_new_image
       - uses: actions/upload-artifact@v4
         if: always()
@@ -26,7 +28,7 @@ jobs:
         run: ./docker/ci down
   macos:
     name: AppKit menus and termination
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: '0'

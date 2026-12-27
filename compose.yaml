@@ -9,6 +9,7 @@ services:
       LIBGL_ALWAYS_SOFTWARE: '1'
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
+      RUST_TEST_THREADS:
     ports:
       - '127.0.0.1:${DESKTOP_PORT:-3001}:3001'
     shm_size: '1gb'
