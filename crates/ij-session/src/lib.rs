@@ -27,7 +27,6 @@ use ij_io::{ImageFileFormat, IoError, detect_image_format, load_image, save_bmp,
 use ij_plugin_api::{PluginContext, RustImagePlugin};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use thiserror::Error;
@@ -3461,7 +3460,7 @@ impl Session {
             }
             Command::SaveResultsTsv { path } => {
                 let tsv = self.results.to_tsv();
-                fs::write(&path, tsv)?;
+                ij_io::write_atomic(&path, tsv.as_bytes())?;
                 self.macro_recorder
                     .push(format!("saveAs(\"Results\", \"{}\");", path.display()));
                 Ok(CommandOutcome::Saved(path))

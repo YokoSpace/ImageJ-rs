@@ -1311,8 +1311,8 @@ impl Drop for TempFileGuard<'_> {
 ///   but a directory-sync failure is not reported because the rename has
 ///   already committed. Filesystems that reject directory sync, and Windows
 ///   (no directory fsync), may lose the rename across a power failure even
-///   though `save_tiff` returned `Ok`.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+///   though the write returned `Ok`.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic_with(&RealFs, path, bytes)
 }
 
@@ -5392,6 +5392,32 @@ mod tests {
             vec!["link.tif".to_string(), "target.tif".to_string()]
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn results_tsv_write_sync_and_rename_failures_preserve_saved_rows() {
+        let previous = b" \tArea\tMean\n1\t40\t17\n";
+        let rows = b" \tArea\tMean\n1\t48\t88\n2\t48\t88\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Results.tsv");
+        for fault in [Fault::PartialWrite, Fault::Sync, Fault::Rename] {
+            for existing in [false, true] {
+                if existing {
+                    fs::write(&path, previous).unwrap();
+                }
+                let faulty = FaultyFs::new(fault);
+                let err = write_atomic_with(&faulty, &path, rows).unwrap_err();
+                assert!(err.to_string().contains("injected"), "{err}");
+                if fault == Fault::Rename {
+                    assert_eq!(faulty.attempted_rename_payload.borrow().as_deref(), Some(&rows[..]));
+                }
+                if existing {
+                    assert_eq!(fs::read(&path).unwrap(), previous);
+                    fs::remove_file(&path).unwrap();
+                }
+                assert!(dir_entries(dir.path()).is_empty(), "{fault:?}");
+            }
+        }
     }
 
     #[test]
