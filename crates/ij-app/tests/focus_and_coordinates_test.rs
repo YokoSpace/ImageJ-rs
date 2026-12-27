@@ -174,6 +174,29 @@ fn errors_are_surfaced_for_open_and_filter_operations() {
 }
 
 #[test]
+fn image_codec_errors_keep_the_decoder_reason_without_an_io_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("truncated.png");
+    std::fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+    let mut app = ImageJApp::new();
+    let err = app.open_image_file(path.clone()).unwrap_err();
+    let ij_session::SessionError::Io(ij_io::IoError::ImageCodec(cause)) = err else {
+        panic!("expected a PNG decoder error, got {err:?}");
+    };
+    assert_eq!(
+        app.status_message,
+        format!("Open failed: image codec error: {cause}")
+    );
+    assert_eq!(
+        app.dialogs.last_error.unwrap(),
+        format!(
+            "Could not open \"{}\": image codec error: {cause}",
+            path.display()
+        )
+    );
+}
+
+#[test]
 fn egui_interaction_close_guard_and_error_dialog_rendering() {
     let mut app = ImageJApp::new();
     let id = app.open_ramp_8bit("egui_test", 32, 32).unwrap();

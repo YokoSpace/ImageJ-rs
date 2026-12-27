@@ -175,7 +175,7 @@ pub enum SessionError {
     MissingFht,
     #[error("core error: {0}")]
     Core(#[from] CoreError),
-    #[error("I/O error: {0}")]
+    #[error("{0}")]
     Io(#[from] IoError),
     #[error("file error: {0}")]
     File(#[from] std::io::Error),

@@ -65,7 +65,7 @@ fn failed_close_save_retains_prompt_document_dirty_state_and_recorder() {
 
     let bad_path = dir.path().join("missing_parent").join("impossible.tif");
     let err = app
-        .confirm_pending_close_save(Some(bad_path))
+        .confirm_pending_close_save(Some(bad_path.clone()))
         .expect_err("writing into a missing directory must fail");
 
     assert!(matches!(err, ij_session::SessionError::Io(_)));
@@ -83,6 +83,32 @@ fn failed_close_save_retains_prompt_document_dirty_state_and_recorder() {
     );
     assert!(app.status_message.contains("Save failed"));
     assert!(app.dialogs.last_error.is_some());
+
+    // FileSaver.showErrorMessage (701-706) reports the cause once, alongside the path.
+    let ij_session::SessionError::Io(ij_io::IoError::Io(cause)) = err else {
+        panic!("expected an OS write error, got {err:?}");
+    };
+    assert_eq!(cause.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(
+        app.dialogs.last_error.take().unwrap(),
+        format!(
+            "Failed to save \"{}\": I/O error: {cause}",
+            bad_path.display()
+        )
+    );
+    assert_eq!(
+        app.status_message,
+        format!("Save failed: I/O error: {cause} - document retained")
+    );
+
+    let pixels = app.session.get_image(id).unwrap().plane().clone();
+    fs::create_dir(bad_path.parent().unwrap()).unwrap();
+    assert!(
+        app.confirm_pending_close_save(Some(bad_path.clone()))
+            .unwrap()
+    );
+    assert_eq!(app.open_window_count(), 0);
+    assert_eq!(load_tiff(&bad_path).unwrap().plane(), &pixels);
 }
 
 #[test]

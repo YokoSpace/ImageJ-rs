@@ -530,7 +530,8 @@ impl ImageJApp {
             }
             Err(e) => {
                 self.status_message = format!("Save results failed: {e}");
-                self.dialogs.last_error = Some(format!("Failed to save results: {e}"));
+                self.dialogs.last_error =
+                    Some(format!("Failed to save results \"{}\": {e}", path.display()));
                 Err(e)
             }
         }

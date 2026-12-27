@@ -3,6 +3,37 @@ use ij_session::Command;
 use std::fs;
 
 #[test]
+fn results_save_error_identifies_the_target_and_os_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing").join("Measurements.tsv");
+    let mut app = ImageJApp::new();
+    app.open_ramp_8bit("measurement", 16, 16).unwrap();
+    app.session.dispatch(Command::Measure).unwrap();
+    let table = app.session.results.to_tsv();
+
+    let err = app.save_results_tsv(path.clone()).unwrap_err();
+    let ij_session::SessionError::File(cause) = err else {
+        panic!("expected an OS write error, got {err:?}");
+    };
+    assert_eq!(cause.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(
+        app.dialogs.last_error.take().unwrap(),
+        format!(
+            "Failed to save results \"{}\": file error: {cause}",
+            path.display()
+        )
+    );
+    assert_eq!(
+        app.status_message,
+        format!("Save results failed: file error: {cause}")
+    );
+    assert_eq!(app.session.results.to_tsv(), table);
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    app.save_results_tsv(path.clone()).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), table);
+}
+
+#[test]
 fn results_retry_publishes_complete_table_without_truncating_the_original() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Results.tsv");
