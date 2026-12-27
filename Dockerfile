@@ -5,7 +5,7 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential ca-certificates curl git libegl1 libgl1 libgl1-mesa-dri \
         libudev-dev libxkbcommon-x11-0 openjdk-25-jdk pkg-config python3 \
-        x11-utils xdotool zsh \
+        x11-utils xdotool zenity zsh \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=rust /usr/local/rustup /usr/local/rustup

@@ -318,3 +318,65 @@ fn proposed_tiff_name_never_doubles_a_tiff_extension() {
     // ImageJ's SaveDialog (FileSaver.saveAsTiff uses the ".tif" extension).
     assert_eq!(proposed_tiff_file_name("scan.png"), "scan.png.tif");
 }
+
+#[test]
+fn stack_save_preserves_all_planes() {
+    // FileSaver.java 42-69 routes non-TIFF sources to a TIFF picker.
+    for ext in ["png", "bmp", "jpg", "tif"] {
+        for target in ["single", "all", "quit"] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join(format!("source.{ext}"));
+            let mut seed = ImageJApp::new();
+            seed.open_ramp_8bit("source", 16, 16).unwrap();
+            seed.save_active_image(source.clone()).unwrap();
+            let original = fs::read(&source).unwrap();
+            let mut app = ImageJApp::new();
+            let id = app.open_image_file(source.clone()).unwrap();
+            app.add_slice_active(false).unwrap();
+            let planes = app.session.get_image(id).unwrap().slices.clone();
+            assert_eq!(planes.len(), 2);
+            if ext != "tif" {
+                assert!(app.save_active_image(source.clone()).is_err());
+                assert_eq!(fs::read(&source).unwrap(), original);
+            }
+            let export = dir.path().join("plane.png");
+            app.save_active_png(export.clone()).unwrap();
+            assert!(export.exists());
+            assert!(app.is_dirty(id));
+            assert_eq!(app.session.image_path(id), Some(source.as_path()));
+            assert!(!match target {
+                "single" => app.request_close_window(id),
+                "all" => app.request_close_all(),
+                _ => app.request_quit(),
+            });
+            let result = app.save_pending_close_to_remembered_path();
+            let saved = if ext == "tif" {
+                assert!(result.unwrap().unwrap());
+                source
+            } else {
+                assert!(result.is_none());
+                assert!(!app.confirm_pending_close_save(None).unwrap());
+                assert!(app.confirm_pending_close_save(Some(source.clone())).is_err());
+                assert!(app.is_dirty(id));
+                assert_eq!(app.session.get_image(id).unwrap().slices, planes);
+                assert_eq!(fs::read(&source).unwrap(), original);
+                let dest = dir.path().join("stack.tif");
+                assert!(app.confirm_pending_close_save(Some(dest.clone())).unwrap());
+                dest
+            };
+            let reopened = load_tiff(saved).unwrap();
+            assert_eq!(reopened.stack_size(), planes.len());
+            for (actual, expected) in reopened.slices.iter().zip(&planes) {
+                // RGB TIFF stores three channels, without the unused high byte.
+                if let (ij_core::PixelPlane::ColorRgb(a), ij_core::PixelPlane::ColorRgb(b)) =
+                    (actual, expected)
+                {
+                    assert!(a.iter().map(|v| v & 0xffffff).eq(b.iter().map(|v| v & 0xffffff)));
+                } else {
+                    assert_eq!(actual, expected);
+                }
+            }
+            assert_eq!(app.quit_app, target == "quit");
+        }
+    }
+}

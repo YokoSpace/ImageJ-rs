@@ -101,6 +101,7 @@ impl Default for NewImageDefaults {
 /// button without further edits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetScaleDialog {
+    pub source: Option<ImageId>,
     pub open: bool,
     pub distance: f64,
     pub known: f64,
@@ -113,6 +114,7 @@ pub struct SetScaleDialog {
 impl Default for SetScaleDialog {
     fn default() -> Self {
         Self {
+            source: None,
             open: false,
             distance: 0.0,
             known: 0.0,

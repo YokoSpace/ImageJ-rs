@@ -365,13 +365,32 @@ impl Lut256 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PixelPlane {
     Gray8(Vec<u8>),
     Color256 { pixels: Vec<u8>, lut: Box<Lut256> },
     Gray16(Vec<u16>),
     Gray32(Vec<f32>),
     ColorRgb(Vec<u32>),
+}
+
+impl PartialEq for PixelPlane {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Gray8(a), Self::Gray8(b)) => a == b,
+            (Self::Gray16(a), Self::Gray16(b)) => a == b,
+            // ImageWriter.java:166,175 writes raw bits. An unchanged NaN must
+            // survive a document comparison without invalidating Undo.
+            (Self::Gray32(a), Self::Gray32(b)) => {
+                a.iter().map(|v| v.to_bits()).eq(b.iter().map(|v| v.to_bits()))
+            }
+            (Self::ColorRgb(a), Self::ColorRgb(b)) => a == b,
+            (Self::Color256 { pixels: a, lut: l }, Self::Color256 { pixels: b, lut: r }) => {
+                a == b && l == r
+            }
+            _ => false,
+        }
+    }
 }
 
 impl PixelPlane {
@@ -1535,6 +1554,7 @@ pub(crate) fn float_processor_range(pixels: &[f32]) -> DisplayRange {
 }
 
 fn range_after_float_conversion(
+    doc: &ImageDocument,
     source: &PixelPlane,
     converted: &PixelPlane,
     display_range: DisplayRange,
@@ -1547,6 +1567,15 @@ fn range_after_float_conversion(
             max: f64::from(java_round_to_i32(display_range.max)),
         },
         _ => display_range,
+    };
+    let source_range = if let Some(cal) = &doc.density {
+        let bound = |x| {
+            let y = cal.evaluate(x);
+            if cal.zero_clip && y < 0.0 { 0.0 } else { y }
+        };
+        DisplayRange { min: bound(source_range.min), max: bound(source_range.max) }
+    } else {
+        source_range
     };
     if source_range.min == 0.0 && source_range.max == 0.0 {
         let PixelPlane::Gray32(pixels) = converted else {
@@ -1788,10 +1817,12 @@ pub struct DensityCalibration {
 }
 
 impl DensityCalibration {
+    const DEFAULT_VALUE_UNIT: &'static str = "Gray Value";
+
     pub fn signed16() -> Self {
         Self {
             coefficients: vec![-32768.0, 1.0],
-            unit: "Gray Value".into(),
+            unit: Self::DEFAULT_VALUE_UNIT.into(),
             zero_clip: false,
         }
     }
@@ -1870,6 +1901,11 @@ pub struct ImageDocument {
     #[serde(default)]
     pub snapshot_byte_lut_unscaled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_density: Option<DensityCalibration>,
+    /// Save protection immediately before this particular Enhance Contrast snapshot.
+    #[serde(skip)]
+    pub snapshot_contrast_unsaved: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_lut: Option<DisplayLutSnapshot>,
 }
 
@@ -1945,6 +1981,8 @@ impl ImageDocument {
             snapshot_dimensions: None,
             snapshot_display_range: None,
             snapshot_byte_lut_unscaled: None,
+            snapshot_density: None,
+            snapshot_contrast_unsaved: None,
             snapshot_lut: None,
         })
     }
@@ -2069,18 +2107,28 @@ impl ImageDocument {
     /// `Analyzer.getFileName` (Analyzer.java 811-841): the image title, plus
     /// the current slice label or number for stacks. This is the text
     /// `Analyzer.saveResults` writes into the Label column when Display label
-    /// is on (Analyzer.java 554-555). Rust ROIs are unnamed, so the `:roiName`
-    /// suffix Java appends for named ROIs never applies.
+    /// is on (Analyzer.java 554-555).
     pub fn results_label(&self) -> String {
+        self.results_label_with_roi(None)
+    }
+
+    pub fn results_label_with_roi(&self, roi_name: Option<&str>) -> String {
         let mut label = self.title.clone();
+        if let Some(name) = roi_name.filter(|name| !name.contains('.')) {
+            label.push(':');
+            if name.encode_utf16().count() > 30 {
+                label.push_str(&String::from_utf16_lossy(&name.encode_utf16().take(27).collect::<Vec<_>>()));
+                label.push_str("...");
+            } else {
+                label.push_str(name);
+            }
+        }
         if self.stack_size() > 1 {
             let slice = self.current_slice.clamp(1, self.stack_size() as u32);
-            let slice_label = self
-                .slice_labels
-                .get(slice as usize - 1)
-                .cloned()
-                .flatten()
-                .filter(|label| !label.is_empty());
+            let slice_label = stack_convert::short_slice_label(
+                self.slice_labels.get(slice as usize - 1).and_then(Option::as_deref),
+            )
+            .filter(|label| !label.is_empty());
             let colon = if label.is_empty() { "" } else { ":" };
             match slice_label {
                 Some(slice_label) => label.push_str(&format!("{colon}{slice_label}")),
@@ -2874,6 +2922,7 @@ impl ImageDocument {
         // processors keep their min/max display range (ImagePlus.java
         // 2649-2654, ByteProcessor.java 136-143, ShortProcessor.java 183-188).
         doc.calibration = self.calibration.clone();
+        doc.density = self.density.clone();
         doc.display_range = self.display_range;
         doc.byte_lut_unscaled = self.byte_lut_unscaled;
         if unscaled_byte_copy {
@@ -3013,6 +3062,9 @@ impl ImageDocument {
                 }
             }
         };
+        if self.plane().bit_depth() != 8 {
+            self.density = None;
+        }
         self.slices[0] = converted;
         if new_processor {
             self.clear_composite_processor_ranges();
@@ -3111,6 +3163,9 @@ impl ImageDocument {
         if !preserves_unscaled_lut {
             self.byte_lut_unscaled = false;
             self.byte_lut_range = None;
+        }
+        if self.plane().bit_depth() != 8 {
+            self.density = None;
         }
         self.slices = self
             .slices
@@ -3265,6 +3320,9 @@ impl ImageDocument {
         });
         self.byte_lut_unscaled = false;
         self.byte_lut_range = None;
+        if self.plane().bit_depth() != 16 {
+            self.density = None;
+        }
         self.slices[0] = converted;
         self.clear_composite_processor_ranges();
         // `imp.setProcessor` installs a fresh ShortProcessor whose range is
@@ -3324,6 +3382,9 @@ impl ImageDocument {
         } else {
             None
         };
+        if self.plane().bit_depth() != 16 {
+            self.density = None;
+        }
         self.slices = self
             .slices
             .iter()
@@ -3435,13 +3496,13 @@ impl ImageDocument {
         let converted = match self.slices[0].clone() {
             // ImageConverter.java 172-173 returns without touching anything.
             PixelPlane::Gray32(_) => return Ok(()),
-            // convertByteToFloat without calibration table (TypeConverter.java 211-225).
+            // convertByteToFloat (TypeConverter.java 211-225).
             PixelPlane::Gray8(pixels) => {
-                PixelPlane::Gray32(pixels.into_iter().map(f32::from).collect())
+                PixelPlane::Gray32(pixels.into_iter().map(|px| self.density_value(px as f64) as f32).collect())
             }
-            // convertShortToFloat without calibration table (TypeConverter.java 231-245).
+            // convertShortToFloat (TypeConverter.java 231-245).
             PixelPlane::Gray16(pixels) => {
-                PixelPlane::Gray32(pixels.into_iter().map(f32::from).collect())
+                PixelPlane::Gray32(pixels.into_iter().map(|px| self.density_value(px as f64) as f32).collect())
             }
             // convertRGBToFloat (TypeConverter.java 123-139).
             PixelPlane::ColorRgb(pixels) => {
@@ -3450,7 +3511,8 @@ impl ImageDocument {
             PixelPlane::Color256 { .. } => unreachable!("COLOR_256 was rejected above"),
         };
         let converted_range =
-            range_after_float_conversion(&self.slices[0], &converted, self.display_range);
+            range_after_float_conversion(self, &self.slices[0], &converted, self.display_range);
+        self.retain_value_unit();
         self.snapshot_byte_lut_unscaled = Some(self.byte_lut_unscaled);
         self.snapshot_lut = Some(DisplayLutSnapshot {
             display_lut: self.display_lut.clone(),
@@ -3497,10 +3559,10 @@ impl ImageDocument {
             .iter()
             .map(|plane| match plane {
                 PixelPlane::Gray8(pixels) => {
-                    PixelPlane::Gray32(pixels.iter().map(|&px| f32::from(px)).collect())
+                    PixelPlane::Gray32(pixels.iter().map(|&px| self.density_value(px as f64) as f32).collect())
                 }
                 PixelPlane::Gray16(pixels) => {
-                    PixelPlane::Gray32(pixels.iter().map(|&px| f32::from(px)).collect())
+                    PixelPlane::Gray32(pixels.iter().map(|&px| self.density_value(px as f64) as f32).collect())
                 }
                 PixelPlane::Gray32(pixels) => PixelPlane::Gray32(pixels.clone()),
                 PixelPlane::ColorRgb(pixels) => {
@@ -3515,11 +3577,25 @@ impl ImageDocument {
         // ImageConverter.java 181 restores the source range via
         // IJ.setMinAndMax(imp, min, max), subject to processor rounding.
         self.display_range = range_after_float_conversion(
+            self,
             &source_plane,
             &self.slices[current],
             self.display_range,
         );
+        self.retain_value_unit();
         Ok(())
+    }
+
+    fn retain_value_unit(&mut self) {
+        // ImagePlus.getFileInfo omits the default value unit without a function.
+        self.density = self
+            .density
+            .take()
+            .filter(|c| c.unit != DensityCalibration::DEFAULT_VALUE_UNIT);
+        if let Some(cal) = &mut self.density {
+            cal.coefficients.clear();
+            cal.zero_clip = false;
+        }
     }
 
     /// Converts every plane to RGB, matching `Image > Type > RGB Color` with
@@ -3593,6 +3669,7 @@ impl ImageDocument {
         if !is_stack {
             self.snapshot_display_range = Some(self.display_range);
         }
+        self.density = None;
         // A ColorProcessor does not carry the source image's display LUT.
         self.display_lut = None;
         // A new ColorProcessor starts with the default 0..255 range.
@@ -3603,7 +3680,9 @@ impl ImageDocument {
         Ok(())
     }
 
-    fn clear_snapshot(&mut self) {
+    pub fn clear_snapshot(&mut self) {
+        self.snapshot_contrast_unsaved = None;
+        self.snapshot_density = None;
         self.snapshot = None;
         self.snapshot_dimensions = None;
         self.snapshot_display_range = None;
@@ -3612,11 +3691,26 @@ impl ImageDocument {
     }
 
     pub fn save_snapshot(&mut self) {
+        self.clear_snapshot();
+        self.snapshot_density = self.density.clone();
         self.snapshot = Some(self.slices.clone());
         self.snapshot_dimensions = Some((self.width, self.height));
-        self.snapshot_byte_lut_unscaled = None;
-        self.snapshot_display_range = None;
-        self.snapshot_lut = None;
+    }
+
+    /// The TIFF bridge carries the image, but not the local Undo buffer.
+    pub fn inherit_snapshot_from(&mut self, source: &Self) {
+        if (self.width, self.height) == (source.width, source.height)
+            && self.current_slice == source.current_slice
+            && self.slices == source.slices
+        {
+            self.snapshot.clone_from(&source.snapshot);
+            self.snapshot_dimensions = source.snapshot_dimensions;
+            self.snapshot_display_range = source.snapshot_display_range;
+            self.snapshot_byte_lut_unscaled = source.snapshot_byte_lut_unscaled;
+            self.snapshot_lut.clone_from(&source.snapshot_lut);
+            self.snapshot_density.clone_from(&source.snapshot_density);
+            self.snapshot_contrast_unsaved = source.snapshot_contrast_unsaved;
+        }
     }
 
     pub fn undo(&mut self) -> bool {
@@ -3630,11 +3724,14 @@ impl ImageDocument {
                 })
                 .unwrap_or((self.width, self.height));
             let expected = (dimensions.0 as usize).saturating_mul(dimensions.1 as usize);
-            if prev.iter().any(|plane| plane.len() != expected) {
-                self.snapshot_display_range = None;
-                self.snapshot_byte_lut_unscaled = None;
-                self.snapshot_lut = None;
+            if prev.is_empty() || prev.iter().any(|plane| plane.len() != expected) {
+                self.clear_snapshot();
                 return false;
+            }
+            self.snapshot_contrast_unsaved = None;
+            let previous_density = self.snapshot_density.take();
+            if Some(prev[0].bit_depth()) != self.slices.first().map(PixelPlane::bit_depth) {
+                self.density = previous_density;
             }
             self.slices = prev;
             self.width = dimensions.0;
@@ -3653,9 +3750,7 @@ impl ImageDocument {
             self.current_slice = self.current_slice.clamp(1, size);
             true
         } else {
-            self.snapshot_display_range = None;
-            self.snapshot_byte_lut_unscaled = None;
-            self.snapshot_lut = None;
+            self.clear_snapshot();
             false
         }
     }
@@ -5322,7 +5417,6 @@ impl ImageDocument {
             0
         };
         let mode = mode_in_range(&histogram, min_bin, max_bin);
-        let mut raw_sum = 0.0;
         let mut calibrated_range = (f64::INFINITY, f64::NEG_INFINITY);
         let mut sum = 0.0;
         let mut sum2 = 0.0;
@@ -5330,7 +5424,6 @@ impl ImageDocument {
         if in_range {
             for (i, &count) in histogram[min_bin..=max_bin].iter().enumerate() {
                 if count == 0 { continue; }
-                raw_sum += (min_bin + i) as f64 * count as f64;
                 let value = self.density_value((min_bin + i) as f64);
                 calibrated_range.0 = calibrated_range.0.min(value);
                 calibrated_range.1 = calibrated_range.1.max(value);
@@ -5370,7 +5463,8 @@ impl ImageDocument {
             calibrated_range
         } else { (min,max) };
         RawMeasurement {
-            raw_sum,
+            // ShortStatistics.java:118 uses the calibrated mean for umean.
+            raw_sum: pixel_count as f64 * mean,
             histogram,
             pixel_count,
             sum,

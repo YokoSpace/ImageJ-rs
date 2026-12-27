@@ -499,7 +499,7 @@ impl ImageJApp {
         let Some(id) = self.active_image_id() else {
             return;
         };
-        if self.is_dirty(id) {
+        if self.session.needs_save(id) {
             self.pending_revert = Some(id);
         } else {
             let _ = self.revert_active();
@@ -1029,16 +1029,14 @@ impl ImageJApp {
         let Some(title2) = dialog.titles.get(dialog.index2).cloned() else {
             return Err(SessionError::NoActiveImage);
         };
-        if self
-            .session
-            .image_id_by_title(&title1)
-            .is_none()
-            || self.session.image_id_by_title(&title2).is_none()
-        {
+        let (Some(id1), Some(id2)) = (
+            self.session.image_id_by_title(&title1),
+            self.session.image_id_by_title(&title2),
+        ) else {
             return Err(SessionError::Core(ij_core::CoreError::InvalidOperation(
                 "Image Calculator canceled: one of the images was closed",
             )));
-        }
+        };
         // ImageCalculator's statics keep the accepted dialog fields
         // (ImageCalculator.java 66-73).
         let operation = crate::dialogs::CALCULATOR_OPERATORS
@@ -1047,25 +1045,24 @@ impl ImageJApp {
             .ok_or(SessionError::Core(ij_core::CoreError::InvalidOperation(
                 "Unknown Image Calculator operation",
             )))?;
+        let first = self.session.get_image(id1).ok_or(SessionError::NoActiveImage)?;
+        let second = self.session.get_image(id2).ok_or(SessionError::NoActiveImage)?;
+        let (create_window, float_result) =
+            first.calculator_options(second, dialog.create_window, dialog.float_result);
         self.dialogs.calculator_last = crate::dialogs::ImageCalculatorLast {
             title1: title1.clone(),
             title2: title2.clone(),
             operation: dialog.operation,
-            create_window: dialog.create_window,
-            float_result: dialog.float_result,
+            create_window,
+            float_result,
         };
-        let id1 = self.session.image_id_by_title(&title1).unwrap();
-        let stack_size1 = self
-            .session
-            .get_image(id1)
-            .map(|doc| doc.stack_size())
-            .unwrap_or(1);
+        let stack_size1 = first.stack_size();
         let operation_state = crate::stack_process::ImageCalculatorOperation {
             title1,
             title2,
             operation,
-            create_window: dialog.create_window,
-            float_result: dialog.float_result,
+            create_window,
+            float_result,
         };
         if stack_size1 > 1 {
             // IJ.setupDialog targets image1, so make it the foreground window

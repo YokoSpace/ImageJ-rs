@@ -135,6 +135,8 @@ impl ImageDocument {
             }
             None => (0, 0, self.width, self.height, None),
         };
+        // ShortProcessor.process (479-564) shifts both pixels and display bounds.
+        let offset = if self.is_signed16() { 32768 } else { 0 };
         let processor_range = match self.plane() {
             PixelPlane::Gray16(pixels) => {
                 // ShortProcessor.setMinAndMax rounds both bounds; 0/0 resets them (267-275).
@@ -156,11 +158,7 @@ impl ImageDocument {
             self.display_range = processor_range;
         }
         if stack {
-            self.snapshot = None;
-            self.snapshot_dimensions = None;
-            self.snapshot_display_range = None;
-            self.snapshot_byte_lut_unscaled = None;
-            self.snapshot_lut = None;
+            self.clear_snapshot();
         } else {
             self.save_snapshot();
             self.snapshot_display_range = Some(self.display_range);
@@ -177,12 +175,13 @@ impl ImageDocument {
                     let i = (py * self.width + px) as usize;
                     match plane {
                         PixelPlane::Gray8(v) | PixelPlane::Color256 { pixels: v, .. } => {
-                            v[i] = integer_math(v[i] as i32, operation, self.display_range, false)
+                            v[i] = integer_math(v[i] as i32, operation, self.display_range, None)
                                 as u8;
                         }
                         PixelPlane::Gray16(v) => {
                             v[i] =
-                                integer_math(v[i] as i32, operation, processor_range, true) as u16;
+                                integer_math(v[i] as i32, operation, processor_range, Some(offset))
+                                    as u16;
                         }
                         PixelPlane::Gray32(v) => v[i] = float_math(v[i], operation),
                         PixelPlane::ColorRgb(v) => {
@@ -193,19 +192,19 @@ impl ImageDocument {
                                     ((v[i] >> 16) & 255) as i32,
                                     operation,
                                     self.display_range,
-                                    false,
+                                    None,
                                 ) as u32;
                                 let g = integer_math(
                                     ((v[i] >> 8) & 255) as i32,
                                     operation,
                                     self.display_range,
-                                    false,
+                                    None,
                                 ) as u32;
                                 let b = integer_math(
                                     (v[i] & 255) as i32,
                                     operation,
                                     self.display_range,
-                                    false,
+                                    None,
                                 ) as u32;
                                 v[i] = 0xff00_0000 | (r << 16) | (g << 8) | b;
                             }
@@ -216,6 +215,7 @@ impl ImageDocument {
             // ImageMath resets bounds before PlugInFilterRunner restores the mask.
             if !stack
                 && (matches!(operation, MathOperation::Min(_) | MathOperation::Max(_))
+                    || (offset != 0 && operation == MathOperation::Abs)
                     || matches!(
                         (operation, &*plane),
                         (MathOperation::Abs, PixelPlane::Gray32(_))
@@ -264,11 +264,19 @@ impl ImageDocument {
 
 // ImageProcessor.java 1034-1100 and ShortProcessor.java 486-579 differ in
 // gamma/log/exp scaling. Math.round narrows through long, while SQR casts directly.
-fn integer_math(v: i32, operation: MathOperation, range: DisplayRange, short: bool) -> i32 {
+fn integer_math(
+    v: i32,
+    operation: MathOperation,
+    range: DisplayRange,
+    short_offset: Option<i32>,
+) -> i32 {
     use MathOperation::*;
+    let short = short_offset.is_some();
+    let offset = short_offset.unwrap_or(0);
+    let v = v - offset;
     let n = v as f64;
     let max = if short {
-        range.max as i32 as f64
+        range.max as i32 as f64 - offset as f64
     } else {
         255.0
     };
@@ -293,7 +301,7 @@ fn integer_math(v: i32, operation: MathOperation, range: DisplayRange, short: bo
             }
         }
         Gamma(c) if short => {
-            let min = range.min as i32 as f64;
+            let min = range.min as i32 as f64 - offset as f64;
             let span = range.max - range.min;
             if span <= 0.0 || n == min {
                 v
@@ -314,9 +322,12 @@ fn integer_math(v: i32, operation: MathOperation, range: DisplayRange, short: bo
         Square => (n * n) as i32,
         SquareRoot => round_to_i32(n.sqrt()),
         Set(c) => c as i32,
-        Reciprocal | Abs => v,
+        Reciprocal => v,
+        Abs => v.abs(),
     };
-    result.clamp(0, if short { 65535 } else { 255 })
+    result
+        .wrapping_add(offset)
+        .clamp(0, if short { 65535 } else { 255 })
 }
 
 // FloatProcessor.java 445-510 first casts the operand to float; gamma/log/exp
@@ -393,6 +404,33 @@ fn round_to_i32(value: f64) -> i32 {
 // ---------------------------------------------------------------------------
 
 impl ImageDocument {
+    pub fn calculator_options(&self, other: &Self, create: bool, float: bool) -> (bool, bool) {
+        // ImageCalculator.java 146-149
+        let float = float || self.is_signed16() || other.is_signed16();
+        let both_float = matches!(self.plane(), PixelPlane::Gray32(_))
+            && matches!(other.plane(), PixelPlane::Gray32(_));
+        (create || (float && !both_float), float)
+    }
+
+    fn set_calculator_calibration(&mut self, source: &Self) {
+        self.calibration = source.calibration.clone();
+        self.density = source.density.clone();
+        // Calibration.setImage (283-295) keeps only the value unit on floats.
+        if matches!(self.plane(), PixelPlane::Gray32(_)) {
+            self.retain_value_unit();
+        }
+    }
+
+    fn calculator_float(&self, plane: &PixelPlane) -> PixelPlane {
+        let mut values = plane_to_float(plane);
+        if self.density.is_some() {
+            for value in &mut values {
+                *value = self.density_value(*value as f64) as f32;
+            }
+        }
+        PixelPlane::Gray32(values)
+    }
+
     /// `ImageCalculator.calculate(img1, img2, apiCall=true)`
     /// (ImageCalculator.java 144-160). Returns the new "Result of ..." document
     /// when the effective options create a window, and mutates `self` in place
@@ -406,11 +444,8 @@ impl ImageDocument {
         float_result: bool,
         process_stack: bool,
     ) -> Result<Option<ImageDocument>, CoreError> {
-        // ImageCalculator.java 148-149: a float result always creates a window
-        // unless both inputs are already 32-bit.
-        let both_gray32 = matches!(self.plane(), PixelPlane::Gray32(_))
-            && matches!(other.plane(), PixelPlane::Gray32(_));
-        let create_window = create_window || (float_result && !both_gray32);
+        let (create_window, float_result) =
+            self.calculator_options(other, create_window, float_result);
         let size1 = self.stack_size();
         let size2 = other.stack_size();
         // ImageCalculator.java 152-156.
@@ -431,7 +466,11 @@ impl ImageDocument {
     ) -> Result<Option<ImageDocument>, CoreError> {
         let (src_w, src_h) = (other.width, other.height);
         let src_display = other.display_range;
-        let src_slice = other.plane().clone();
+        let src_slice = if float_result && other.density.is_some() {
+            other.calculator_float(other.plane())
+        } else {
+            other.plane().clone()
+        };
         if create_window {
             // createNewImage (278-288): a blank processor of image1's type at
             // the min dimensions, then ip1 is inserted at (0,0).
@@ -440,7 +479,7 @@ impl ImageDocument {
             let mut plane = crop_plane(self.plane(), self.width, width, height);
             let is_color = matches!(plane, PixelPlane::ColorRgb(_));
             if float_result && !is_color {
-                plane = plane_to_gray32(&plane);
+                plane = self.calculator_float(&plane);
             }
             let temp_display = blit_plane(
                 &mut plane,
@@ -464,7 +503,7 @@ impl ImageDocument {
                 height,
                 vec![plane],
             )?;
-            result.calibration = self.calibration.clone();
+            result.set_calculator_calibration(self);
             result.display_range = display_range;
             return Ok(Some(result));
         }
@@ -518,7 +557,7 @@ impl ImageDocument {
                 .iter()
                 .map(|plane| {
                     if float_result && !matches!(plane, PixelPlane::ColorRgb(_)) {
-                        plane_to_gray32(plane)
+                        self.calculator_float(plane)
                     } else {
                         plane.clone()
                     }
@@ -530,7 +569,7 @@ impl ImageDocument {
                 self.height,
                 converted,
             )?;
-            result.calibration = self.calibration.clone();
+            result.set_calculator_calibration(self);
             result.slice_labels = self.slice_labels.clone();
             // duplicateStack 336-338 keeps image1's hyperstack dimensions.
             (result.n_channels, result.n_slices, result.n_frames) =
@@ -542,6 +581,13 @@ impl ImageDocument {
                     &src_current
                 } else {
                     &src_slices[index]
+                };
+                let calibrated;
+                let src = if float_result && other.density.is_some() {
+                    calibrated = other.calculator_float(src);
+                    &calibrated
+                } else {
+                    src
                 };
                 blit_plane(
                     &mut result.slices[index],
@@ -558,10 +604,7 @@ impl ImageDocument {
             Ok(Some(result))
         } else {
             // Undo.reset() (216): whole-stack edits have no undo.
-            self.snapshot = None;
-            self.snapshot_display_range = None;
-            self.snapshot_byte_lut_unscaled = None;
-            self.snapshot_lut = None;
+            self.clear_snapshot();
             for index in 0..self.slices.len() {
                 let src = if size2 == 1 {
                     &src_current

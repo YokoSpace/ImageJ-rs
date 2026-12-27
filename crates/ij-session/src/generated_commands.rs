@@ -841,7 +841,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save01",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "Tiff...",
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
@@ -850,7 +850,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save02",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "Gif...",
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
@@ -859,7 +859,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save03",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "Jpeg...",
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
@@ -868,7 +868,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save04",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "Text Image...",
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
@@ -877,7 +877,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save05",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "ZIP...",
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
@@ -886,7 +886,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save06",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "Raw Data...",
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
@@ -895,7 +895,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save07",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "Image Sequence... ",
         shortcut: "",
         java_class: "ij.plugin.StackWriter",
@@ -904,7 +904,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save08",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "AVI... ",
         shortcut: "",
         java_class: "ij.plugin.filter.AVI_Writer",
@@ -913,7 +913,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save09",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "BMP...",
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
@@ -922,7 +922,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save10",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "PNG...",
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
@@ -931,7 +931,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save11",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "PGM...",
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
@@ -940,7 +940,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save12",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "FITS...",
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
@@ -949,7 +949,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save13",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "LUT...",
         shortcut: "",
         java_class: "ij.plugin.filter.Writer",
@@ -958,7 +958,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save14",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "Selection...",
         shortcut: "",
         java_class: "ij.plugin.filter.RoiWriter",
@@ -967,7 +967,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save15",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "XY Coordinates...",
         shortcut: "",
         java_class: "ij.plugin.filter.XYWriter",
@@ -976,7 +976,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save16",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "Results...",
         shortcut: "",
         java_class: "ij.plugin.MeasurementsWriter",
@@ -985,7 +985,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "save17",
-        section: "File/Save A",
+        section: "File/Save As",
         label: "Text...",
         shortcut: "",
         java_class: "ij.plugin.TextWriter",
@@ -994,7 +994,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection01",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Select All",
         shortcut: "a",
         java_class: "ij.plugin.Selection",
@@ -1003,7 +1003,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection02",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Select None",
         shortcut: "A",
         java_class: "ij.plugin.Selection",
@@ -1012,7 +1012,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection03",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Restore Selection",
         shortcut: "E",
         java_class: "ij.plugin.Selection",
@@ -1021,7 +1021,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection04",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Fit Spline",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1030,7 +1030,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection05",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Fit Circle",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1039,7 +1039,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection06",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Fit Ellipse",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1048,7 +1048,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection07",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Fit Rectangle",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1057,7 +1057,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection08",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Interpolate",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1066,7 +1066,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection09",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Convex Hull",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1075,7 +1075,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection10",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Make Inverse",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1084,7 +1084,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection11",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Create Selection",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1093,7 +1093,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection12",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Create Mask",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1102,7 +1102,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection14",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Properties... ",
         shortcut: "y",
         java_class: "ij.plugin.Selection",
@@ -1111,7 +1111,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection15",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Scale... ",
         shortcut: "",
         java_class: "ij.plugin.RoiScaler",
@@ -1120,7 +1120,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection16",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Rotate...",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1129,7 +1129,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection17",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Translate... ",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1138,7 +1138,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection18",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Enlarge...",
         shortcut: "",
         java_class: "ij.plugin.RoiEnlarger",
@@ -1147,7 +1147,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection19",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Make Band...",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1156,7 +1156,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection20",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Specify...",
         shortcut: "",
         java_class: "ij.plugin.SpecifyROI",
@@ -1165,7 +1165,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection21",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Straighten...",
         shortcut: "",
         java_class: "ij.plugin.Straightener",
@@ -1174,7 +1174,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection22",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "To Bounding Box",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1183,7 +1183,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection23",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Line to Area",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1192,7 +1192,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection24",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Area to Line",
         shortcut: "",
         java_class: "ij.plugin.Selection",
@@ -1201,7 +1201,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection25",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Image to Selection...",
         shortcut: "",
         java_class: "ij.plugin.OverlayCommands",
@@ -1210,7 +1210,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "selection26",
-        section: "Edit/Selectio",
+        section: "Edit/Selection",
         label: "Add to Manager",
         shortcut: "t",
         java_class: "ij.plugin.Selection",
@@ -1219,7 +1219,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options01",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Appearance...",
         shortcut: "",
         java_class: "ij.plugin.AppearanceOptions",
@@ -1228,7 +1228,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options02",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Arrow Tool...",
         shortcut: "",
         java_class: "ij.plugin.ArrowToolOptions",
@@ -1237,7 +1237,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options03",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Colors...",
         shortcut: "",
         java_class: "ij.plugin.Colors",
@@ -1246,7 +1246,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options04",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Compiler...",
         shortcut: "",
         java_class: "ij.plugin.Compiler",
@@ -1255,7 +1255,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options05",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Conversions...",
         shortcut: "",
         java_class: "ij.plugin.Options",
@@ -1264,7 +1264,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options06",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "DICOM...",
         shortcut: "",
         java_class: "ij.plugin.Options",
@@ -1273,7 +1273,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options07",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Fonts...",
         shortcut: "",
         java_class: "ij.plugin.SimpleCommands",
@@ -1282,7 +1282,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options08",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Input/Output...",
         shortcut: "",
         java_class: "ij.plugin.Options",
@@ -1291,7 +1291,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options09",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Line Width...",
         shortcut: "",
         java_class: "ij.plugin.Options",
@@ -1300,7 +1300,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options10",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Memory & Threads...",
         shortcut: "",
         java_class: "ij.plugin.Memory",
@@ -1309,7 +1309,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options11",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Misc...",
         shortcut: "",
         java_class: "ij.plugin.Options",
@@ -1318,7 +1318,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options12",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Plots...",
         shortcut: "",
         java_class: "ij.plugin.Profiler",
@@ -1327,7 +1327,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options13",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Point Tool...",
         shortcut: "",
         java_class: "ij.plugin.PointToolOptions",
@@ -1336,7 +1336,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options14",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Proxy Settings...",
         shortcut: "",
         java_class: "ij.plugin.ProxySettings",
@@ -1345,7 +1345,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options15",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Roi Defaults...",
         shortcut: "",
         java_class: "ij.gui.RoiDefaultsDialog",
@@ -1354,7 +1354,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options16",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Rounded Rect Tool...",
         shortcut: "",
         java_class: "ij.plugin.RectToolOptions",
@@ -1363,7 +1363,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options17",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Startup...",
         shortcut: "",
         java_class: "ij.plugin.Startup",
@@ -1372,7 +1372,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options18",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Wand Tool...",
         shortcut: "",
         java_class: "ij.plugin.WandToolOptions",
@@ -1381,7 +1381,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options20",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Fresh Start",
         shortcut: "",
         java_class: "ij.plugin.Options",
@@ -1390,7 +1390,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "options21",
-        section: "Edit/Optio",
+        section: "Edit/Options",
         label: "Reset... ",
         shortcut: "",
         java_class: "ij.plugin.Options",
@@ -1579,7 +1579,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks01",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Add Slice",
         shortcut: "",
         java_class: "ij.plugin.StackEditor",
@@ -1588,7 +1588,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks02",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Delete Slice",
         shortcut: "",
         java_class: "ij.plugin.StackEditor",
@@ -1597,7 +1597,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks03",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Next Slice ",
         shortcut: ">",
         java_class: "ij.plugin.Animator",
@@ -1606,7 +1606,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks04",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Previous Slice ",
         shortcut: "<",
         java_class: "ij.plugin.Animator",
@@ -1615,7 +1615,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks05",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Set Slice...",
         shortcut: "",
         java_class: "ij.plugin.Animator",
@@ -1624,7 +1624,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks07",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Images to Stack",
         shortcut: "",
         java_class: "ij.plugin.ImagesToStack",
@@ -1633,7 +1633,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks08",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Stack to Images",
         shortcut: "",
         java_class: "ij.plugin.StackEditor",
@@ -1642,7 +1642,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks09",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Make Montage...",
         shortcut: "",
         java_class: "ij.plugin.MontageMaker",
@@ -1651,7 +1651,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks10",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Reslice [/]...",
         shortcut: "",
         java_class: "ij.plugin.Slicer",
@@ -1660,7 +1660,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks11",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Orthogonal Views",
         shortcut: "H",
         java_class: "ij.plugin.Orthogonal_Views",
@@ -1669,7 +1669,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks12",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Z Project...",
         shortcut: "",
         java_class: "ij.plugin.ZProjector",
@@ -1678,7 +1678,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks13",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "3D Project...",
         shortcut: "",
         java_class: "ij.plugin.Projector",
@@ -1687,7 +1687,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks14",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Plot Z-axis Profile",
         shortcut: "",
         java_class: "ij.plugin.ZAxisProfiler",
@@ -1696,7 +1696,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks15",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Measure Stack...",
         shortcut: "",
         java_class: "ij.plugin.SimpleCommands",
@@ -1705,7 +1705,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks16",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Label...",
         shortcut: "",
         java_class: "ij.plugin.filter.StackLabeler",
@@ -1714,7 +1714,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "stacks17",
-        section: "Image/Stack",
+        section: "Image/Stacks",
         label: "Statistics",
         shortcut: "",
         java_class: "ij.plugin.Stack_Statistics",
@@ -1723,7 +1723,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "animation_01",
-        section: "Image/Stacks/Animatio",
+        section: "Image/Stacks/Animation",
         label: "Start Animation ",
         shortcut: "\\\\",
         java_class: "ij.plugin.Animator",
@@ -1732,7 +1732,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "animation_02",
-        section: "Image/Stacks/Animatio",
+        section: "Image/Stacks/Animation",
         label: "Stop Animation",
         shortcut: "",
         java_class: "ij.plugin.Animator",
@@ -1741,7 +1741,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "animation_03",
-        section: "Image/Stacks/Animatio",
+        section: "Image/Stacks/Animation",
         label: "Animation Options...",
         shortcut: "",
         java_class: "ij.plugin.Animator",
@@ -1750,7 +1750,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_01",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Combine...",
         shortcut: "",
         java_class: "ij.plugin.StackCombiner",
@@ -1759,7 +1759,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_02",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Concatenate...",
         shortcut: "",
         java_class: "ij.plugin.Concatenator",
@@ -1768,7 +1768,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_03",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Grouped Z Project...",
         shortcut: "",
         java_class: "ij.plugin.GroupedZProjector",
@@ -1777,7 +1777,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_04",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Insert...",
         shortcut: "",
         java_class: "ij.plugin.StackInserter",
@@ -1786,7 +1786,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_05",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Magic Montage Tools",
         shortcut: "",
         java_class: "ij.plugin.SimpleCommands",
@@ -1795,7 +1795,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_06",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Make Substack...",
         shortcut: "",
         java_class: "ij.plugin.SubstackMaker",
@@ -1804,7 +1804,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_07",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Montage to Stack...",
         shortcut: "",
         java_class: "ij.plugin.StackMaker",
@@ -1813,7 +1813,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_08",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Plot XY Profile",
         shortcut: "",
         java_class: "ij.plugin.StackPlotter",
@@ -1822,7 +1822,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_09",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Reduce...",
         shortcut: "",
         java_class: "ij.plugin.StackReducer",
@@ -1831,7 +1831,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_10",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Remove Slice Labels",
         shortcut: "",
         java_class: "ij.plugin.SimpleCommands",
@@ -1840,7 +1840,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_11",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Reverse",
         shortcut: "",
         java_class: "ij.plugin.StackReverser",
@@ -1849,7 +1849,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools_12",
-        section: "Image/Stacks/Tool",
+        section: "Image/Stacks/Tools",
         label: "Set Label...",
         shortcut: "",
         java_class: "ij.plugin.SimpleCommands",
@@ -1858,7 +1858,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "hyperstacks01",
-        section: "Image/Hyperstack",
+        section: "Image/Hyperstacks",
         label: "New Hyperstack...",
         shortcut: "",
         java_class: "ij.plugin.HyperStackMaker",
@@ -1867,7 +1867,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "hyperstacks02",
-        section: "Image/Hyperstack",
+        section: "Image/Hyperstacks",
         label: "Stack to Hyperstack...",
         shortcut: "",
         java_class: "ij.plugin.HyperStackConverter",
@@ -1876,7 +1876,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "hyperstacks03",
-        section: "Image/Hyperstack",
+        section: "Image/Hyperstacks",
         label: "Hyperstack to Stack",
         shortcut: "",
         java_class: "ij.plugin.HyperStackConverter",
@@ -1885,7 +1885,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "hyperstacks04",
-        section: "Image/Hyperstack",
+        section: "Image/Hyperstacks",
         label: "Reduce Dimensionality...",
         shortcut: "",
         java_class: "ij.plugin.HyperStackReducer",
@@ -1894,7 +1894,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "hyperstacks05",
-        section: "Image/Hyperstack",
+        section: "Image/Hyperstacks",
         label: "Make Subset...",
         shortcut: "",
         java_class: "ij.plugin.SubstackMaker",
@@ -1903,7 +1903,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "transform01",
-        section: "Image/Transfor",
+        section: "Image/Transform",
         label: "Flip Horizontally",
         shortcut: "",
         java_class: "ij.plugin.filter.Transformer",
@@ -1912,7 +1912,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "transform02",
-        section: "Image/Transfor",
+        section: "Image/Transform",
         label: "Flip Vertically",
         shortcut: "",
         java_class: "ij.plugin.filter.Transformer",
@@ -1921,7 +1921,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "transform03",
-        section: "Image/Transfor",
+        section: "Image/Transform",
         label: "Flip Z",
         shortcut: "",
         java_class: "ij.plugin.StackReverser",
@@ -1930,7 +1930,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "transform04",
-        section: "Image/Transfor",
+        section: "Image/Transform",
         label: "Rotate 90 Degrees Right",
         shortcut: "",
         java_class: "ij.plugin.filter.Transformer",
@@ -1939,7 +1939,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "transform05",
-        section: "Image/Transfor",
+        section: "Image/Transform",
         label: "Rotate 90 Degrees Left",
         shortcut: "",
         java_class: "ij.plugin.filter.Transformer",
@@ -1948,7 +1948,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "transform06",
-        section: "Image/Transfor",
+        section: "Image/Transform",
         label: "Rotate... ",
         shortcut: "",
         java_class: "ij.plugin.filter.Rotator",
@@ -1957,7 +1957,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "transform07",
-        section: "Image/Transfor",
+        section: "Image/Transform",
         label: "Translate...",
         shortcut: "",
         java_class: "ij.plugin.filter.Translator",
@@ -1966,7 +1966,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "transform08",
-        section: "Image/Transfor",
+        section: "Image/Transform",
         label: "Bin...",
         shortcut: "",
         java_class: "ij.plugin.Binner",
@@ -1975,7 +1975,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "transform10",
-        section: "Image/Transfor",
+        section: "Image/Transform",
         label: "Image to Results",
         shortcut: "",
         java_class: "ij.plugin.SimpleCommands",
@@ -1984,7 +1984,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "transform11",
-        section: "Image/Transfor",
+        section: "Image/Transform",
         label: "Results to Image",
         shortcut: "",
         java_class: "ij.plugin.SimpleCommands",
@@ -1993,7 +1993,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "zoom01",
-        section: "Image/Zoo",
+        section: "Image/Zoom",
         label: "In ",
         shortcut: "+",
         java_class: "ij.plugin.Zoom",
@@ -2002,7 +2002,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "zoom02",
-        section: "Image/Zoo",
+        section: "Image/Zoom",
         label: "Out ",
         shortcut: "-",
         java_class: "ij.plugin.Zoom",
@@ -2011,7 +2011,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "zoom03",
-        section: "Image/Zoo",
+        section: "Image/Zoom",
         label: "Original Scale",
         shortcut: "4",
         java_class: "ij.plugin.Zoom",
@@ -2020,7 +2020,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "zoom04",
-        section: "Image/Zoo",
+        section: "Image/Zoom",
         label: "View 100%",
         shortcut: "5",
         java_class: "ij.plugin.Zoom",
@@ -2029,7 +2029,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "zoom05",
-        section: "Image/Zoo",
+        section: "Image/Zoom",
         label: "To Selection",
         shortcut: "",
         java_class: "ij.plugin.Zoom",
@@ -2038,7 +2038,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "zoom06",
-        section: "Image/Zoo",
+        section: "Image/Zoom",
         label: "Scale to Fit",
         shortcut: "",
         java_class: "ij.plugin.Zoom",
@@ -2047,7 +2047,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "zoom07",
-        section: "Image/Zoo",
+        section: "Image/Zoom",
         label: "Set... ",
         shortcut: "",
         java_class: "ij.plugin.Zoom",
@@ -2056,7 +2056,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "zoom08",
-        section: "Image/Zoo",
+        section: "Image/Zoom",
         label: "Maximize",
         shortcut: "",
         java_class: "ij.plugin.Zoom",
@@ -2182,7 +2182,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup01",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Invert LUT",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2191,7 +2191,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup02",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Apply LUT",
         shortcut: "",
         java_class: "ij.plugin.filter.LutApplier",
@@ -2200,7 +2200,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup04",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Fire",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2209,7 +2209,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup05",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Grays",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2218,7 +2218,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup06",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Ice",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2227,7 +2227,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup07",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Spectrum",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2236,7 +2236,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup08",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "3-3-2 RGB",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2245,7 +2245,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup09",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Red",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2254,7 +2254,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup10",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Green",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2263,7 +2263,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup11",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Blue",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2272,7 +2272,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup12",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Cyan",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2281,7 +2281,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup13",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Magenta",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2290,7 +2290,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup14",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Yellow",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2299,7 +2299,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "lookup15",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Red/Green",
         shortcut: "",
         java_class: "ij.plugin.LutLoader",
@@ -2308,7 +2308,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "noise01",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Add Noise",
         shortcut: "",
         java_class: "ij.plugin.filter.Filters",
@@ -2317,7 +2317,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "noise02",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Add Specified Noise...",
         shortcut: "",
         java_class: "ij.plugin.filter.Filters",
@@ -2326,7 +2326,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "noise03",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Salt and Pepper",
         shortcut: "",
         java_class: "ij.plugin.filter.SaltAndPepper",
@@ -2335,7 +2335,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "noise05",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Despeckle",
         shortcut: "",
         java_class: "ij.plugin.filter.RankFilters",
@@ -2344,7 +2344,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "noise06",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Remove Outliers...",
         shortcut: "",
         java_class: "ij.plugin.filter.RankFilters",
@@ -2353,7 +2353,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "noise07",
-        section: "Image/Lookup Tabl",
+        section: "Image/Lookup Tables",
         label: "Remove NaNs...",
         shortcut: "",
         java_class: "ij.plugin.filter.RankFilters",
@@ -2362,7 +2362,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shadows01",
-        section: "Process/Shadow",
+        section: "Process/Shadows",
         label: "North",
         shortcut: "",
         java_class: "ij.plugin.filter.Shadows",
@@ -2371,7 +2371,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shadows02",
-        section: "Process/Shadow",
+        section: "Process/Shadows",
         label: "Northeast",
         shortcut: "",
         java_class: "ij.plugin.filter.Shadows",
@@ -2380,7 +2380,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shadows03",
-        section: "Process/Shadow",
+        section: "Process/Shadows",
         label: "East",
         shortcut: "",
         java_class: "ij.plugin.filter.Shadows",
@@ -2389,7 +2389,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shadows04",
-        section: "Process/Shadow",
+        section: "Process/Shadows",
         label: "Southeast",
         shortcut: "",
         java_class: "ij.plugin.filter.Shadows",
@@ -2398,7 +2398,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shadows05",
-        section: "Process/Shadow",
+        section: "Process/Shadows",
         label: "South",
         shortcut: "",
         java_class: "ij.plugin.filter.Shadows",
@@ -2407,7 +2407,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shadows06",
-        section: "Process/Shadow",
+        section: "Process/Shadows",
         label: "Southwest",
         shortcut: "",
         java_class: "ij.plugin.filter.Shadows",
@@ -2416,7 +2416,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shadows07",
-        section: "Process/Shadow",
+        section: "Process/Shadows",
         label: "West",
         shortcut: "",
         java_class: "ij.plugin.filter.Shadows",
@@ -2425,7 +2425,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shadows08",
-        section: "Process/Shadow",
+        section: "Process/Shadows",
         label: "Northwest",
         shortcut: "",
         java_class: "ij.plugin.filter.Shadows",
@@ -2434,7 +2434,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shadows10",
-        section: "Process/Shadow",
+        section: "Process/Shadows",
         label: "Shadows Demo",
         shortcut: "",
         java_class: "ij.plugin.filter.Shadows",
@@ -2839,7 +2839,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters01",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Convolve...",
         shortcut: "",
         java_class: "ij.plugin.filter.Convolver",
@@ -2848,7 +2848,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters02",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Gaussian Blur...",
         shortcut: "",
         java_class: "ij.plugin.filter.GaussianBlur",
@@ -2857,7 +2857,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters03",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Median...",
         shortcut: "",
         java_class: "ij.plugin.filter.RankFilters",
@@ -2866,7 +2866,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters04",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Mean...",
         shortcut: "",
         java_class: "ij.plugin.filter.RankFilters",
@@ -2875,7 +2875,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters05",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Minimum...",
         shortcut: "",
         java_class: "ij.plugin.filter.RankFilters",
@@ -2884,7 +2884,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters06",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Maximum...",
         shortcut: "",
         java_class: "ij.plugin.filter.RankFilters",
@@ -2893,7 +2893,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters07",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Unsharp Mask...",
         shortcut: "",
         java_class: "ij.plugin.filter.UnsharpMask",
@@ -2902,7 +2902,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters08",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Variance...",
         shortcut: "",
         java_class: "ij.plugin.filter.RankFilters",
@@ -2911,7 +2911,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters09",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Top Hat...",
         shortcut: "",
         java_class: "ij.plugin.filter.RankFilters",
@@ -2920,7 +2920,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters11",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Gaussian Blur 3D...",
         shortcut: "",
         java_class: "ij.plugin.GaussianBlur3D",
@@ -2929,7 +2929,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters12",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Median 3D...",
         shortcut: "",
         java_class: "ij.plugin.Filters3D",
@@ -2938,7 +2938,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters13",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Mean 3D...",
         shortcut: "",
         java_class: "ij.plugin.Filters3D",
@@ -2947,7 +2947,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters14",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Minimum 3D...",
         shortcut: "",
         java_class: "ij.plugin.Filters3D",
@@ -2956,7 +2956,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters15",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Maximum 3D...",
         shortcut: "",
         java_class: "ij.plugin.Filters3D",
@@ -2965,7 +2965,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters16",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Variance 3D...",
         shortcut: "",
         java_class: "ij.plugin.Filters3D",
@@ -2974,7 +2974,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "filters18",
-        section: "Process/Filter",
+        section: "Process/Filters",
         label: "Show Circular Masks...",
         shortcut: "",
         java_class: "ij.plugin.filter.RankFilters",
@@ -3019,7 +3019,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "gels01",
-        section: "Analyze/Gel",
+        section: "Analyze/Gels",
         label: "Select First Lane",
         shortcut: "1",
         java_class: "ij.plugin.GelAnalyzer",
@@ -3028,7 +3028,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "gels02",
-        section: "Analyze/Gel",
+        section: "Analyze/Gels",
         label: "Select Next Lane",
         shortcut: "2",
         java_class: "ij.plugin.GelAnalyzer",
@@ -3037,7 +3037,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "gels03",
-        section: "Analyze/Gel",
+        section: "Analyze/Gels",
         label: "Plot Lanes",
         shortcut: "3",
         java_class: "ij.plugin.GelAnalyzer",
@@ -3046,7 +3046,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "gels04",
-        section: "Analyze/Gel",
+        section: "Analyze/Gels",
         label: "Re-plot Lanes",
         shortcut: "",
         java_class: "ij.plugin.GelAnalyzer",
@@ -3055,7 +3055,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "gels05",
-        section: "Analyze/Gel",
+        section: "Analyze/Gels",
         label: "Reset",
         shortcut: "",
         java_class: "ij.plugin.GelAnalyzer",
@@ -3064,7 +3064,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "gels06",
-        section: "Analyze/Gel",
+        section: "Analyze/Gels",
         label: "Label Peaks",
         shortcut: "",
         java_class: "ij.plugin.GelAnalyzer",
@@ -3073,7 +3073,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "gels07",
-        section: "Analyze/Gel",
+        section: "Analyze/Gels",
         label: "Gel Analyzer Options...",
         shortcut: "",
         java_class: "ij.plugin.GelAnalyzer",
@@ -3082,7 +3082,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools01",
-        section: "Analyze/Tool",
+        section: "Analyze/Tools",
         label: "Save XY Coordinates...",
         shortcut: "",
         java_class: "ij.plugin.XYCoordinates",
@@ -3091,7 +3091,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools02",
-        section: "Analyze/Tool",
+        section: "Analyze/Tools",
         label: "Fractal Box Count...",
         shortcut: "",
         java_class: "ij.plugin.filter.FractalBoxCounter",
@@ -3100,7 +3100,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools03",
-        section: "Analyze/Tool",
+        section: "Analyze/Tools",
         label: "Analyze Line Graph",
         shortcut: "",
         java_class: "ij.plugin.filter.LineGraphAnalyzer",
@@ -3109,7 +3109,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools04",
-        section: "Analyze/Tool",
+        section: "Analyze/Tools",
         label: "Curve Fitting...",
         shortcut: "",
         java_class: "ij.plugin.frame.Fitter",
@@ -3118,7 +3118,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools05",
-        section: "Analyze/Tool",
+        section: "Analyze/Tools",
         label: "ROI Manager...",
         shortcut: "",
         java_class: "ij.plugin.frame.RoiManager",
@@ -3127,7 +3127,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools06",
-        section: "Analyze/Tool",
+        section: "Analyze/Tools",
         label: "Scale Bar...",
         shortcut: "",
         java_class: "ij.plugin.ScaleBar",
@@ -3136,7 +3136,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools07",
-        section: "Analyze/Tool",
+        section: "Analyze/Tools",
         label: "Calibration Bar...",
         shortcut: "",
         java_class: "ij.plugin.CalibrationBar",
@@ -3145,7 +3145,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools08",
-        section: "Analyze/Tool",
+        section: "Analyze/Tools",
         label: "Synchronize Windows",
         shortcut: "",
         java_class: "ij.plugin.frame.SyncWindows",
@@ -3154,7 +3154,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools09",
-        section: "Analyze/Tool",
+        section: "Analyze/Tools",
         label: "Grid...",
         shortcut: "",
         java_class: "ij.plugin.Grid",
@@ -3163,7 +3163,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "tools10",
-        section: "Analyze/Tool",
+        section: "Analyze/Tools",
         label: "Compare Images...",
         shortcut: "",
         java_class: "ij.plugin.ImageComparator",
@@ -3172,7 +3172,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "macros01",
-        section: "Plugins/Macro",
+        section: "Plugins/Macros",
         label: "Install...",
         shortcut: "",
         java_class: "ij.plugin.MacroInstaller",
@@ -3181,7 +3181,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "macros02",
-        section: "Plugins/Macro",
+        section: "Plugins/Macros",
         label: "Run...",
         shortcut: "",
         java_class: "ij.plugin.Macro_Runner",
@@ -3190,7 +3190,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "macros03",
-        section: "Plugins/Macro",
+        section: "Plugins/Macros",
         label: "Edit...",
         shortcut: "",
         java_class: "ij.plugin.Compiler",
@@ -3199,7 +3199,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "macros04",
-        section: "Plugins/Macro",
+        section: "Plugins/Macros",
         label: "Startup Macros...",
         shortcut: "",
         java_class: "ij.plugin.Commands",
@@ -3208,7 +3208,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "macros05",
-        section: "Plugins/Macro",
+        section: "Plugins/Macros",
         label: "Interactive Interpreter...",
         shortcut: "j",
         java_class: "ij.plugin.SimpleCommands",
@@ -3217,7 +3217,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "macros06",
-        section: "Plugins/Macro",
+        section: "Plugins/Macros",
         label: "Record...",
         shortcut: "u",
         java_class: "ij.plugin.frame.Recorder",
@@ -3226,7 +3226,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shortcuts01",
-        section: "Plugins/Shortcut",
+        section: "Plugins/Shortcuts",
         label: "Add Shortcut... ",
         shortcut: "",
         java_class: "ij.plugin.Hotkeys",
@@ -3235,7 +3235,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shortcuts02",
-        section: "Plugins/Shortcut",
+        section: "Plugins/Shortcuts",
         label: "Add Shortcut by Name... ",
         shortcut: "",
         java_class: "ij.plugin.Hotkeys",
@@ -3244,7 +3244,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shortcuts03",
-        section: "Plugins/Shortcut",
+        section: "Plugins/Shortcuts",
         label: "Remove Shortcut...",
         shortcut: "",
         java_class: "ij.plugin.Hotkeys",
@@ -3253,7 +3253,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shortcuts04",
-        section: "Plugins/Shortcut",
+        section: "Plugins/Shortcuts",
         label: "List Shortcuts",
         shortcut: "",
         java_class: "ij.plugin.CommandLister",
@@ -3262,7 +3262,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "shortcuts05",
-        section: "Plugins/Shortcut",
+        section: "Plugins/Shortcuts",
         label: "List Commands",
         shortcut: "",
         java_class: "ij.plugin.Hotkeys",
@@ -3271,7 +3271,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities01",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Control Panel...",
         shortcut: "U",
         java_class: "ij.plugin.ControlPanel",
@@ -3280,7 +3280,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities02",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Find Commands...",
         shortcut: "l",
         java_class: "ij.plugin.CommandFinder",
@@ -3289,7 +3289,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities03",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Commands...",
         shortcut: "L",
         java_class: "ij.plugin.frame.Commands",
@@ -3298,7 +3298,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities04",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Search...",
         shortcut: "",
         java_class: "ij.plugin.SimpleCommands",
@@ -3307,7 +3307,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities05",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Monitor Events...",
         shortcut: "",
         java_class: "ij.plugin.EventListener",
@@ -3316,7 +3316,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities06",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Monitor Memory...",
         shortcut: "",
         java_class: "ij.plugin.frame.MemoryMonitor",
@@ -3325,7 +3325,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities08",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Capture Screen",
         shortcut: "G",
         java_class: "ij.plugin.ScreenGrabber",
@@ -3334,7 +3334,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities09",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Capture Delayed...",
         shortcut: "",
         java_class: "ij.plugin.ScreenGrabber",
@@ -3343,7 +3343,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities10",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Capture Image",
         shortcut: "",
         java_class: "ij.plugin.ScreenGrabber",
@@ -3352,7 +3352,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities12",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "ImageJ Properties",
         shortcut: "",
         java_class: "ij.plugin.JavaProperties",
@@ -3361,7 +3361,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities13",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Threads",
         shortcut: "",
         java_class: "ij.plugin.ThreadLister",
@@ -3370,7 +3370,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities14",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Benchmark",
         shortcut: "",
         java_class: "ij.plugin.Benchmark",
@@ -3379,7 +3379,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities15",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "Reset...",
         shortcut: "",
         java_class: "ij.plugin.SimpleCommands",
@@ -3388,7 +3388,7 @@ pub const COMMAND_SPECS: [CommandSpec; 414] = [
     },
     CommandSpec {
         prop_key: "utilities16",
-        section: "Plugins/Utiliti",
+        section: "Plugins/Utilities",
         label: "DICOM Metadata...",
         shortcut: "",
         java_class: "ij.plugin.DicomMetadata",

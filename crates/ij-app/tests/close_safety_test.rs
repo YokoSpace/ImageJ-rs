@@ -320,3 +320,53 @@ fn quit_on_clean_app_still_quits_immediately() {
     // discarded by the exit, so it must be refused too.
     assert!(app.open_ramp_8bit("too_late", 8, 8).is_err());
 }
+
+#[test]
+fn quit_rechecks_late_macro_edits() {
+    // WindowManager.java 452-476 checks editors after the image close loop.
+    for save in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = ImageJApp::new();
+        app.open_ramp_8bit("first", 8, 8).unwrap();
+        app.open_ramp_8bit("last", 8, 8).unwrap();
+        app.macro_editor.open = true;
+        assert!(!app.request_quit());
+        assert!(!app.confirm_pending_close_discard());
+        if save {
+            app.import_recording();
+        } else {
+            app.macro_editor.source.push_str("print(1);");
+        }
+        assert!(app.macro_editor.dirty());
+        let source = app.macro_editor.source.clone();
+        let finished = if save {
+            app.confirm_pending_close_save(Some(dir.path().join("last.tif"))).unwrap()
+        } else {
+            app.confirm_pending_close_discard()
+        };
+        assert!(!finished);
+        assert!(!app.quit_app);
+        assert!(app.pending_close.is_none());
+        assert!(app.macro_editor.confirm_close);
+        assert!(app.macro_editor.save(dir.path()).is_err());
+        assert!(app.macro_editor.dirty());
+        assert!(!app.quit_app);
+        // Editor Cancel clears the confirmation and leaves the buffer open.
+        app.macro_editor.confirm_close = false;
+        assert!(app.macro_editor.open);
+        assert_eq!(app.macro_editor.source, source);
+        assert!(!app.request_quit());
+        assert!(app.macro_editor.confirm_close);
+        app.macro_editor.save(&dir.path().join("saved.ijm")).unwrap();
+        assert!(app.request_quit());
+        assert!(app.quit_app);
+    }
+
+    let mut app = ImageJApp::new();
+    let id = app.open_ramp_8bit("single", 8, 8).unwrap();
+    assert!(!app.request_close_window(id));
+    app.import_recording();
+    assert!(app.confirm_pending_close_discard());
+    assert!(!app.quit_app);
+    assert!(!app.macro_editor.confirm_close);
+}

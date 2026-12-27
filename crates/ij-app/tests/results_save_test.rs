@@ -19,13 +19,9 @@ fn results_retry_publishes_complete_table_without_truncating_the_original() {
     fs::create_dir(&path).unwrap();
     assert!(app.save_results_tsv(path.clone()).is_err());
     assert!(path.is_dir());
-    assert!(
-        app.dialogs
-            .last_error
-            .take()
-            .unwrap()
-            .contains("Failed to save results")
-    );
+    let message = app.dialogs.last_error.take().unwrap();
+    assert!(message.contains("Failed to save results"), "{message}");
+    assert!(!message.contains("TIFF"), "{message}");
     assert_eq!(app.session.results.to_tsv(), table);
     assert_eq!(app.session.macro_recorder, before);
     fs::remove_dir(&path).unwrap();

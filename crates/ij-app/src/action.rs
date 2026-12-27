@@ -715,10 +715,7 @@ impl ImageJApp {
             }
             ImportRaw => {
                 if let Some(path) = rfd::FileDialog::new().pick_file() {
-                    self.raw_dialog = Some((path, ij_io::RawOptions {
-                        kind: ij_io::RawType::U8, width: 512, height: 512,
-                        offset: 0, images: 1, gap: 0, little_endian: false,
-                    }));
+                    self.open_raw_dialog(path);
                 }
             }
             ImportTextImage => {
@@ -754,7 +751,7 @@ impl ImageJApp {
                 let Some(id) = self.active_image_id() else {
                     return;
                 };
-                let path = match self.session.image_path(id).map(|path| path.to_path_buf()) {
+                let path = match self.session.resave_path(id).map(|path| path.to_path_buf()) {
                     Some(path) => Some(path),
                     None => rfd::FileDialog::new()
                         .add_filter("TIFF Image", &["tif", "tiff"])

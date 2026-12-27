@@ -287,3 +287,29 @@ fn dialog_edits_survive_reopen_after_ok() {
         "reopened dialog must reflect the stored session options"
     );
 }
+
+#[test]
+fn results_grid_keeps_slice_metadata_out_of_rows() {
+    use ij_core::{ImageDocument, PixelPlane};
+    use ij_session::Command;
+    let mut app = ImageJApp::new();
+    let s = &mut app.session;
+    let mut doc = ImageDocument::new_stack("series", 1, 1, vec![PixelPlane::Gray8(vec![1]); 2]).unwrap();
+    doc.slice_labels[0] = Some("frame.tif\nmeta=info".into());
+    s.insert_doc(doc);
+    s.dispatch(Command::SetMeasurements {
+        flags: MeasurementFlags::AREA | MeasurementFlags::MEAN | MeasurementFlags::LABELS,
+        precision: 3,
+    }).unwrap();
+    s.dispatch(Command::Measure).unwrap();
+    s.dispatch(Command::Measure).unwrap();
+    s.dispatch(Command::Summarize).unwrap();
+    let tsv = s.results.to_tsv();
+    let grid = app.results_grid_cells();
+    assert_eq!(grid.len(), 7);
+    assert_eq!(grid[1][1], "series:frame");
+    assert!(grid.iter().all(|row| row.len() == 4));
+    for (row, line) in grid.iter().zip(tsv.lines()) {
+        assert_eq!(row.join("\t"), line);
+    }
+}

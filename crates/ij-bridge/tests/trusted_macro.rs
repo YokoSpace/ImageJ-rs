@@ -178,3 +178,54 @@ fn cancelled_batch_does_not_publish_intermediate_edits() {
     assert!(start.elapsed() < Duration::from_secs(15));
     assert_eq!(doc, before);
 }
+
+#[test]
+fn batch_stack_positions() {
+    let bridge = JavaOracleBridge::locate_from_repo_root("../..").unwrap();
+    let mut stack = ImageDocument::new_stack(
+        "stack",
+        8,
+        8,
+        [10, 85, 153].map(|v| PixelPlane::Gray8(vec![v; 64])).into(),
+    )
+    .unwrap();
+    stack.set_slice(3).unwrap();
+    let mut hyper = ImageDocument::new_stack(
+        "hyper",
+        8,
+        8,
+        (1..=8).map(|v| PixelPlane::Gray8(vec![v; 64])).collect(),
+    )
+    .unwrap();
+    hyper.set_dimensions(2, 2, 2).unwrap();
+    hyper.set_position(2, 1, 2);
+    let run = |source| {
+        bridge.run_trusted_batch(
+            &[(1, &stack), (2, &hyper)],
+            Some(1),
+            source,
+            "",
+            &CancellationToken::new(),
+        )
+    };
+    assert!(run("setSlice(1); setPixel(0,0,9); exit();").is_err());
+    let out = run(r#"print(getSliceNumber(),getPixel(0,0)); setPixel(0,0,77); setSlice(2); print(getSliceNumber()); selectImage("hyper"); Stack.getPosition(c,z,t); print(c,z,t,getPixel(0,0)); Stack.setPosition(1,2,2);"#).unwrap();
+    assert_eq!(out.log.trim(), "3 153\n2\n2 1 2 6");
+    let image = |id| {
+        &out.windows
+            .iter()
+            .find(|w| w.input_id == Some(id))
+            .unwrap()
+            .image
+    };
+    let mut expected = stack.slices.clone();
+    let PixelPlane::Gray8(p) = &mut expected[2] else {
+        unreachable!()
+    };
+    p[0] = 77;
+    assert_eq!(image(1).slices, expected);
+    assert_eq!(image(1).current_slice, 2);
+    assert_eq!(image(2).slices, hyper.slices);
+    assert_eq!(image(2).position, [1, 2, 2]);
+    assert_eq!(image(2).current_slice, 7);
+}

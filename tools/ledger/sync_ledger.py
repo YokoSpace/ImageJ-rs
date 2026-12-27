@@ -146,8 +146,9 @@ def parse_props(text: str, seen_labels: set):
             continue
         if line.startswith("#"):
             comment = line.lstrip("#").strip()
-            if comment.startswith("Plugins installed in the "):
-                current_section = comment.replace("Plugins installed in the ", "").rstrip(" submenu").rstrip(" menu")
+            heading = re.fullmatch(r"Plugins installed in the (.+) (?:submenu|menu)", comment)
+            if heading:
+                current_section = heading.group(1)
             continue
         m = ENTRY_RE.match(line)
         if not m:

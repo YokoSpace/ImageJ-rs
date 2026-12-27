@@ -137,7 +137,7 @@ impl ImageJApp {
                 "Close request ignored: close confirmation is already open".into();
             return false;
         }
-        if !self.is_dirty(id) {
+        if !self.session.needs_save(id) {
             self.close_window(id);
             true
         } else {
@@ -244,7 +244,7 @@ impl ImageJApp {
         self.session
             .image_ids()
             .into_iter()
-            .filter(|&id| self.is_dirty(id))
+            .filter(|&id| self.session.needs_save(id))
             .collect()
     }
 
@@ -269,12 +269,11 @@ impl ImageJApp {
         }
 
         self.pending_close = None;
-        self.close_all_windows();
         if pending.target == CloseTarget::Quit {
-            self.quit_app = true;
-            crate::macos_bridge::set_quit_authorized(true);
-            crate::macos_bridge::set_dirty_state(false);
+            // The editor can change while image prompts are open.
+            return self.request_quit();
         }
+        self.close_all_windows();
         true
     }
 
@@ -342,13 +341,10 @@ impl ImageJApp {
         Ok(self.advance_close_sequence(pending))
     }
 
-    /// Resolves the current close prompt at the document's remembered TIFF
-    /// path, matching `FileSaver.save()` (original_imagej/ij/io/FileSaver.java
-    /// 42-69). Returns `None` when the image was never opened from or saved to
-    /// a file, so the caller must show a Save As picker instead.
+    /// Request a picker if the remembered format would drop slices.
     pub fn save_pending_close_to_remembered_path(&mut self) -> Option<Result<bool, SessionError>> {
         let id = self.pending_close.as_ref()?.current_prompt?;
-        let path = self.session.image_path(id)?.to_path_buf();
+        let path = self.session.resave_path(id)?.to_path_buf();
         Some(self.confirm_pending_close_save(Some(path)))
     }
 

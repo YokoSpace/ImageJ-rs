@@ -47,6 +47,7 @@ impl JavaOracleBridge {
             .into());
         }
         for (id, image) in inputs {
+            write_state(dir.join(format!("in-{id}.state")), image)?;
             save_tiff(dir.join(format!("in-{id}.tif")), image)?;
             fs::write(dir.join(format!("in-{id}.title")), &image.title)?;
         }
@@ -79,6 +80,7 @@ impl JavaOracleBridge {
                 _ => return Err(invalid().into()),
             }
             let mut image = load_tiff(dir.join(format!("out-{index}.tif")))?;
+            read_state(dir.join(format!("out-{index}.state")), &mut image)?;
             image.title = fs::read_to_string(dir.join(format!("out-{index}.title")))?;
             let flag = dir.join(format!("out-{index}.unique"));
             let unique_name = flag
@@ -103,4 +105,51 @@ impl JavaOracleBridge {
             return_value: fs::read_to_string(dir.join("return"))?,
         })
     }
+}
+
+pub(super) fn write_state(path: std::path::PathBuf, image: &ImageDocument) -> io::Result<()> {
+    let [c, z, t] = image.position;
+    let mut state = format!(
+        "{} {} {} {c} {z} {t} {}",
+        image.n_channels, image.n_slices, image.n_frames, image.current_slice
+    );
+    if let Some(levels) = image.threshold {
+        state.push_str(&format!(" {} {}", levels.lower, levels.upper));
+    }
+    fs::write(path, state)
+}
+
+pub(super) fn read_state(path: std::path::PathBuf, image: &mut ImageDocument) -> io::Result<()> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid macro image state");
+    let state = fs::read_to_string(path)?;
+    let mut fields = state.split_whitespace();
+    let mut number = || {
+        fields
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&v| v > 0)
+            .ok_or_else(invalid)
+    };
+    let (nc, nz, nt) = (number()?, number()?, number()?);
+    let (c, z, t, index) = (number()?, number()?, number()?, number()?);
+    if nc.checked_mul(nz).and_then(|n| n.checked_mul(nt)) != Some(image.slices.len() as u32)
+        || c > nc
+        || z > nz
+        || t > nt
+        || index as usize > image.slices.len()
+    {
+        return Err(invalid());
+    }
+    image.set_dimensions(nc, nz, nt).map_err(|_| invalid())?;
+    image.set_position(c as i32, z as i32, t as i32);
+    image.set_slice(index as i32).map_err(|_| invalid())?;
+    image.threshold = match (fields.next(), fields.next(), fields.next()) {
+        (None, None, None) => None,
+        (Some(lower), Some(upper), None) => Some(ij_core::ThresholdLevels {
+            lower: lower.parse().map_err(|_| invalid())?,
+            upper: upper.parse().map_err(|_| invalid())?,
+        }),
+        _ => return Err(invalid()),
+    };
+    Ok(())
 }

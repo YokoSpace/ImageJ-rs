@@ -24,3 +24,27 @@ jobs:
       - name: Stop desktop
         if: always()
         run: ./docker/ci down
+  macos:
+    name: AppKit menus and termination
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Use the same Rust version as the desktop image
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+      - name: Check the Objective-C delegate and real AppKit menu
+        run: ./tools/check_macos.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-evidence
+          path: verification/evidence/macos/
+          if-no-files-found: error
+          retention-days: 7

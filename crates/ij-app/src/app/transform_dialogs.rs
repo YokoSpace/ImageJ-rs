@@ -136,8 +136,9 @@ impl ImageJApp {
                     .with_inner_size([340.0, 235.0])
                     .with_resizable(false),
                 |ctx, class| {
-                    if !matches!(class, egui::ViewportClass::Embedded)
-                        && ctx.input(|i| i.viewport().close_requested())
+                    if (!matches!(class, egui::ViewportClass::Embedded)
+                        && ctx.input(|i| i.viewport().close_requested()))
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
                     {
                         cancel = true;
                     }

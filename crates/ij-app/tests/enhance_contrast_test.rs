@@ -137,3 +137,169 @@ fn equalize_dialog_cancel_defaults_and_undo() {
         float.slices
     );
 }
+
+#[test]
+fn enhanced_pixels_require_save_confirmation() {
+    use ij_app::action::AppAction;
+    use ij_session::Command;
+
+    for depth in [1, 2] {
+        for (normalize, equalize) in [(true, false), (false, true), (false, false)] {
+            let mut app = ImageJApp::new();
+            let plane = PixelPlane::Gray8((10..18).collect());
+            let source = ImageDocument::new_stack("a", 4, 2, vec![plane; depth]).unwrap();
+            let id = app.session.insert_doc(source.clone());
+            app.perform(AppAction::EnhanceContrast, &egui::Context::default());
+            let options = &mut app.dialogs.enhance.as_mut().unwrap().1;
+            options.saturated = 0.;
+            options.normalize = normalize;
+            options.equalize = equalize;
+            options.process_all = depth > 1 && (normalize || equalize);
+            app.resolve_enhance_dialog(true);
+            assert!(!app.session.is_dirty(id));
+            if !normalize && !equalize {
+                assert!(app.request_close_window(id));
+                continue;
+            }
+            assert_ne!(app.session.get_image(id).unwrap().slices, source.slices);
+            assert!(!app.request_close_window(id));
+            assert!(app.close_prompt_active());
+            app.confirm_pending_close_cancel();
+            assert!(!app.request_close_all());
+            app.confirm_pending_close_cancel();
+            assert!(!app.request_quit());
+            app.confirm_pending_close_cancel();
+            app.session.dispatch(Command::Undo).unwrap();
+            if depth == 1 {
+                assert_eq!(app.session.get_image(id).unwrap().slices, source.slices);
+                assert!(app.request_close_window(id));
+            } else {
+                assert!(!app.request_close_window(id));
+            }
+        }
+    }
+}
+
+#[test]
+fn contrast_preserves_prior_edits_and_tracks_successful_saves() {
+    use ij_core::enhance::EnhanceOptions;
+    use ij_session::Command;
+    let dir = tempfile::tempdir().unwrap();
+    for dirty in [false, true] {
+        let mut app = ImageJApp::new();
+        let source =
+            ImageDocument::new("a", 4, 1, PixelPlane::Gray8(vec![10, 20, 30, 50])).unwrap();
+        let id = app.session.insert_doc(source);
+        app.set_dirty(id, dirty);
+        let enhance = || Command::EnhanceContrast {
+            options: EnhanceOptions {
+                normalize: true,
+                saturated: 0.,
+                ..Default::default()
+            },
+        };
+        app.session.dispatch(enhance()).unwrap();
+        assert_eq!(app.session.is_dirty(id), dirty);
+        assert!(app.any_dirty());
+        if dirty {
+            app.session.dispatch(Command::Undo).unwrap();
+            assert!(app.session.is_dirty(id));
+            assert!(!app.request_close_window(id));
+            continue;
+        }
+        assert!(app
+            .session
+            .save_image(id, &dir.path().join("missing/a.tif"))
+            .is_err());
+        assert!(app.any_dirty());
+        app.session
+            .save_image(id, &dir.path().join("a.tif"))
+            .unwrap();
+        assert!(!app.any_dirty());
+        app.session.dispatch(Command::Undo).unwrap();
+        assert!(!app.request_close_window(id));
+    }
+}
+
+#[test]
+fn identity_normalization_needs_no_save() {
+    let mut app = ImageJApp::new();
+    let source = ImageDocument::new("a", 2, 1, PixelPlane::Gray8(vec![0, 255])).unwrap();
+    let id = app.session.insert_doc(source);
+    app.session
+        .dispatch(ij_session::Command::EnhanceContrast {
+            options: ij_core::enhance::EnhanceOptions {
+                normalize: true,
+                saturated: 0.,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(app.request_close_window(id));
+}
+
+#[test]
+fn replaced_snapshot_keeps_contrast_edits_protected() {
+    use ij_core::enhance::EnhanceOptions;
+    use ij_session::Command;
+    let mut app = ImageJApp::new();
+    let source = ImageDocument::new("a", 4, 1, PixelPlane::Gray8(vec![10, 20, 30, 50])).unwrap();
+    let id = app.session.insert_doc(source.clone());
+    app.session
+        .dispatch(Command::EnhanceContrast {
+            options: EnhanceOptions {
+                normalize: true,
+                saturated: 0.,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let enhanced = app.session.get_image(id).unwrap().slices.clone();
+    assert_ne!(enhanced, source.slices);
+    // A processor may replace the snapshot independently of the session's command loop.
+    app.session.get_image_mut(id).unwrap().invert();
+    app.session.dispatch(Command::Undo).unwrap();
+    assert_eq!(app.session.get_image(id).unwrap().slices, enhanced);
+    assert!(!app.request_close_window(id));
+    assert!(app.close_prompt_active());
+}
+
+#[test]
+fn single_plane_export_does_not_acknowledge_stack_contrast_edits() {
+    use ij_core::enhance::EnhanceOptions;
+    use ij_session::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = ImageJApp::new();
+    let plane = PixelPlane::Gray8(vec![10, 20, 30, 50]);
+    let source = ImageDocument::new_stack("a", 4, 1, vec![plane; 2]).unwrap();
+    let id = app.session.insert_doc(source.clone());
+    let tiff = dir.path().join("whole.tif");
+    app.session.save_image(id, &tiff).unwrap();
+    app.session
+        .dispatch(Command::EnhanceContrast {
+            options: EnhanceOptions {
+                normalize: true,
+                saturated: 0.,
+                process_all: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let enhanced = app.session.get_image(id).unwrap().slices.clone();
+    assert_ne!(enhanced, source.slices);
+    app.session
+        .dispatch(Command::SavePng {
+            path: dir.path().join("plane.png"),
+        })
+        .unwrap();
+    assert!(!app.request_close_window(id));
+    assert_eq!(app.session.image_path(id), Some(tiff.as_path()));
+    assert_eq!(ij_io::load_tiff(&tiff).unwrap().slices, source.slices);
+    assert!(
+        app.save_pending_close_to_remembered_path()
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(ij_io::load_tiff(&tiff).unwrap().slices, enhanced);
+    assert!(!app.any_dirty());
+}

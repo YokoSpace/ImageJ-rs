@@ -230,7 +230,7 @@ impl ImageJApp {
                             // window closes so the prompt's snapshot stays valid.
                             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                         } else {
-                            if self.is_dirty(id) {
+                            if self.session.needs_save(id) {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                             }
                             close_this = true;

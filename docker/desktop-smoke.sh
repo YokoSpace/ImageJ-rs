@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# rfd falls back to Zenity in the Xfce image without a desktop portal.
+zenity --version
 cargo build --locked -p ij-app
 "${CARGO_TARGET_DIR:-target}/debug/ij-app" &
 app_pid=$!

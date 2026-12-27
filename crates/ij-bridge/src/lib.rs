@@ -228,6 +228,7 @@ impl JavaOracleBridge {
         cancel: &plugin::CancellationToken,
     ) -> Result<OracleRunOutput, BridgeError> {
         let dir = tempfile::tempdir()?;
+        batch::write_state(dir.path().join("input.state"), doc)?;
         save_tiff(dir.path().join("input.tif"), doc)?;
         std::fs::write(dir.path().join("source.ijm"), source)?;
         let mut cmd = Command::new(&self.runner_script);
@@ -241,10 +242,12 @@ impl JavaOracleBridge {
                 stderr,
             });
         }
+        let mut image = load_tiff(path)?;
+        batch::read_state(dir.path().join("output.state"), &mut image)?;
         Ok(OracleRunOutput {
             stdout,
             stderr,
-            output_image: Some(load_tiff(path)?),
+            output_image: Some(image),
         })
     }
 

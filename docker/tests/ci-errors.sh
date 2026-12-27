@@ -38,6 +38,10 @@ case $cmd in
         [ "${STUB_VERIFY_MARKER:-0}" = 1 ] && echo 'VERIFY_ALL_OK (evidence saved in /workspace/verification/evidence/latest)'
         exit "${STUB_VERIFY_RC:-0}" ;;
       cargo)
+        if [[ " $* " == *" -- missing --exact "* ]]; then
+          echo 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out'
+          exit 0
+        fi
         echo "${STUB_TEST_RESULT:-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out}"
         exit 0 ;;
       bash)
@@ -106,6 +110,30 @@ grep -Fq -- '--test target -- typo --exact' "$STUB_CALLS" || { echo 'FAIL exact 
 
 "$fixture/repo/docker/ci" test ij-app target case_name > "$fixture/one.out" 2>&1 && rc=0 || rc=$?
 note 0 "$rc" 'one passing test accepted'
+
+# Several exact regressions share one workspace gate and keep separate logs.
+: > "$STUB_CALLS"
+STUB_VERIFY_MARKER=1 STUB_SMOKE_MARKER=1 \
+  "$fixture/repo/docker/ci" check ij-app ui first ij-session parity second > "$fixture/many.out" 2>&1 && rc=0 || rc=$?
+note 0 "$rc" 'multiple exact cases accepted'
+many=$(run_dir "$fixture/many.out")
+if [[ -s "$many/test.log" && -s "$many/test-2.log" ]] &&
+    grep -Fxq 'TEST_OK first' "$fixture/many.out" &&
+    grep -Fxq 'TEST_OK second' "$fixture/many.out" &&
+    [[ $(grep -c 'cargo test' "$STUB_CALLS") == 2 &&
+       $(grep -c './tools/verify.sh' "$STUB_CALLS") == 1 &&
+       $(grep -c 'desktop-smoke' "$STUB_CALLS") == 1 ]]; then
+  echo 'PASS independent logs and one verification + smoke'
+else
+  echo 'FAIL multiple exact cases lost logs or ran the wrong gates'; fail=1
+fi
+: > "$STUB_CALLS"
+STUB_VERIFY_MARKER=1 STUB_SMOKE_MARKER=1 \
+  "$fixture/repo/docker/ci" check ij-app ui first ij-session parity missing > "$fixture/missing.out" 2>&1 && rc=0 || rc=$?
+note 1 "$rc" 'zero matches in a later case fail check'
+if grep -q './tools/verify.sh' "$STUB_CALLS"; then echo 'FAIL verify ran after missing case'; fail=1; fi
+"$fixture/repo/docker/ci" check ij-app ui first ij-session parity > "$fixture/partial.out" 2>&1 && rc=0 || rc=$?
+note 2 "$rc" 'incomplete exact case rejected'
 
 # A long Docker line stays on disk. The early error and tail fit in one response.
 STUB_NOISY=1 STUB_UP_RC=42 "$fixture/repo/docker/ci" up > "$fixture/noisy.out" 2>&1 && rc=0 || rc=$?

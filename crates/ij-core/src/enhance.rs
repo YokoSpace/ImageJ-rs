@@ -145,31 +145,40 @@ impl Histogram {
     }
 }
 
-fn apply_table(plane: &mut PixelPlane, table: &[u16], pixels: impl Iterator<Item = usize>) {
+fn apply_table(plane: &mut PixelPlane, table: &[u16], pixels: impl Iterator<Item = usize>) -> bool {
+    let mut changed = false;
     match plane {
         PixelPlane::Gray8(p) | PixelPlane::Color256 { pixels: p, .. } => {
             for i in pixels {
-                p[i] = table[p[i] as usize] as u8;
+                let next = table[p[i] as usize] as u8;
+                changed |= p[i] != next;
+                p[i] = next;
             }
         }
         PixelPlane::Gray16(p) => {
             for i in pixels {
-                p[i] = table[p[i] as usize];
+                let next = table[p[i] as usize];
+                changed |= p[i] != next;
+                p[i] = next;
             }
         }
         PixelPlane::ColorRgb(p) => {
             for i in pixels {
                 let c = p[i];
                 let map = |shift: u32| u32::from(table[((c >> shift) & 255) as usize]);
-                p[i] = 0xff000000 | (map(16) << 16) | (map(8) << 8) | map(0);
+                let next = 0xff000000 | (map(16) << 16) | (map(8) << 8) | map(0);
+                changed |= p[i] != next;
+                p[i] = next;
             }
         }
         PixelPlane::Gray32(_) => unreachable!("FloatProcessor.applyTable is a no-op"),
     }
+    changed
 }
 
 impl ImageDocument {
-    pub fn enhance_contrast(&mut self, options: EnhanceOptions) -> Result<(), CoreError> {
+    /// Returns whether any stored pixel changed, independent of display range.
+    pub fn enhance_contrast(&mut self, options: EnhanceOptions) -> Result<bool, CoreError> {
         let options = options.for_image(self);
         let region = self.filter_region()?;
         // Undo.TRANSFORM only snapshots small single images and composites
@@ -196,11 +205,11 @@ impl ImageDocument {
             self.clear_snapshot();
         }
         let normalize = options.normalize || (options.process_all && !options.equalize);
-        if options.equalize {
-            self.equalize_histogram(options, &region);
+        let changed = if options.equalize {
+            self.equalize_histogram(options, &region)
         } else {
-            self.stretch_histogram(options, &region, normalize);
-        }
+            self.stretch_histogram(options, &region, normalize)
+        };
         if normalize {
             let max = match self.plane() {
                 PixelPlane::Gray32(_) => 1.,
@@ -209,12 +218,13 @@ impl ImageDocument {
             };
             self.set_display_range(DisplayRange { min: 0., max });
         }
-        Ok(())
+        Ok(changed)
     }
 
-    fn equalize_histogram(&mut self, options: EnhanceOptions, region: &FilterRegion) {
+    fn equalize_histogram(&mut self, options: EnhanceOptions, region: &FilterRegion) -> bool {
+        let mut changed = false;
         if matches!(self.plane(), PixelPlane::Gray32(_)) {
-            return;
+            return false;
         }
         // Stack processors start with a full ROI. Without "use", the first
         // histogram is reused for every slice (ContrastEnhancer.java 262-275).
@@ -241,7 +251,7 @@ impl ImageDocument {
         };
         for plane in &mut self.slices[targets] {
             let len = plane.len();
-            apply_table(plane, &table, 0..len);
+            changed |= apply_table(plane, &table, 0..len);
         }
         // Stack.getProcessor uses one-based indices (ContrastEnhancer.java 282).
         let index = if options.process_all {
@@ -264,6 +274,7 @@ impl ImageDocument {
             }
             _ => {}
         }
+        changed
     }
 
     fn stretch_histogram(
@@ -271,7 +282,8 @@ impl ImageDocument {
         options: EnhanceOptions,
         region: &FilterRegion,
         normalize: bool,
-    ) {
+    ) -> bool {
+        let mut changed = false;
         let rgb = matches!(self.plane(), PixelPlane::ColorRgb(_));
         // The ROI flag is read before Process all forces Normalize (lines 80-94).
         let selected = !options.update && (options.normalize || rgb);
@@ -301,7 +313,9 @@ impl ImageDocument {
                     // normalizeFloat always visits the entire processor.
                     let scale = 1. / (limits.max - limits.min);
                     for v in values {
-                        *v = ((f64::from(*v) - limits.min) * scale).clamp(0., 1.) as f32;
+                        let next = ((f64::from(*v) - limits.min) * scale).clamp(0., 1.) as f32;
+                        changed |= v.to_bits() != next.to_bits();
+                        *v = next;
                     }
                     continue;
                 }
@@ -317,10 +331,10 @@ impl ImageDocument {
                     })
                     .collect();
                 if selected {
-                    apply_table(plane, &table, indices(region, self.width));
+                    changed |= apply_table(plane, &table, indices(region, self.width));
                 } else {
                     let len = plane.len();
-                    apply_table(plane, &table, 0..len);
+                    changed |= apply_table(plane, &table, 0..len);
                 }
             }
             if !normalize {
@@ -331,5 +345,6 @@ impl ImageDocument {
                 self.set_display_range(limits);
             }
         }
+        changed
     }
 }

@@ -54,16 +54,17 @@ cmd_smoke() {
 }
 
 cmd_test() {
+  local label=$1; shift
   local crate=${1:?usage: ci test CRATE TEST_TARGET}
   local target=${2:?usage: ci test CRATE TEST_TARGET}
   if (( $# == 2 )); then
-    quiet test "${in[@]}" cargo test --locked -p "$crate" --test "$target"
+    quiet "$label" "${in[@]}" cargo test --locked -p "$crate" --test "$target"
     return
   fi
   [[ $# == 3 && -n $3 && $3 != -* ]] || { echo 'usage: ci test CRATE TARGET [EXACT_NAME]' >&2; return 2; }
-  quiet test "${in[@]}" cargo test --locked -p "$crate" --test "$target" -- "$3" --exact
-  grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$out/test.log" || {
-    echo "FAIL expected one passing test named $3 (see $out/test.log)" >&2
+  quiet "$label" "${in[@]}" cargo test --locked -p "$crate" --test "$target" -- "$3" --exact
+  grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$out/$label.log" || {
+    echo "FAIL expected one passing test named $3 (see $out/$label.log)" >&2
     return 1
   }
   echo "TEST_OK $3"
@@ -97,9 +98,15 @@ cmd_screenshot() {
 
 cmd_check() {
   trap 'rc=$?; if ((rc != 0)); then save_diagnostics; fi; exit "$rc"' EXIT
-  if (( $# != 0 && $# != 3 )); then echo 'usage: ci check [CRATE TARGET EXACT_NAME]' >&2; return 2; fi
+  if (( $# % 3 )); then echo 'usage: ci check [CRATE TARGET EXACT_NAME]...' >&2; return 2; fi
   cmd_up
-  if (( $# )); then cmd_test "$@"; fi
+  local index=1 label=test
+  while (( $# )); do
+    cmd_test "$label" "$1" "$2" "$3"
+    shift 3
+    index=$((index + 1))
+    label="test-$index"
+  done
   cmd_verify
   cmd_smoke
   cmd_evidence
@@ -109,7 +116,7 @@ cmd_down() { quiet down "${dc[@]}" down; }
 
 case "${1:-help}" in
   up)         shift; cmd_up "$@" ;;
-  test)       shift; cmd_test "$@" ;;
+  test)       shift; cmd_test test "$@" ;;
   verify)     shift; cmd_verify "$@" ;;
   smoke)      shift; cmd_smoke "$@" ;;
   check)      shift; cmd_check "$@" ;;
@@ -128,7 +135,7 @@ usage: ./docker/ci COMMAND [ARGS]
   test CRATE TARGET [EXACT_NAME]   run an integration target or one exact case
   verify              run ./tools/verify.sh (requires VERIFY_ALL_OK)
   smoke               run docker/desktop-smoke.sh (requires DESKTOP_SMOKE_OK)
-  check [CRATE TARGET EXACT_NAME]  up + optional exact test + verify + smoke + evidence
+  check [CRATE TARGET EXACT_NAME]...  up + exact tests + verify + smoke + evidence
   evidence            copy verification/evidence/latest to a run dir
   open                build and launch ij-app on the desktop (detached)
   windows             list ij-app window IDs and titles

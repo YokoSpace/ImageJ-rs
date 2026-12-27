@@ -400,7 +400,8 @@ pub fn images_to_stack_plan(
         // function (Calibration.java 475-486).
         if calibration
             .as_ref()
-            .is_some_and(|cal| !same_calibration(cal, &doc.calibration))
+            .is_some_and(|cal| !same_calibration(cal, &doc.calibration)
+                || density_key(two_d[0]) != density_key(doc))
         {
             calibration = None;
         }
@@ -449,6 +450,13 @@ pub fn images_to_stack_plan(
 
 /// `Calibration.equals` (Calibration.java 475-486) restricted to the fields
 /// this model stores.
+// Calibration.equals compares function and unit, ignoring coefficient values.
+fn density_key(doc: &ImageDocument) -> (&str, usize) {
+    doc.density.as_ref().map_or(("Gray Value", 0), |d| {
+        (d.unit.as_str(), d.coefficients.len())
+    })
+}
+
 fn same_calibration(a: &Calibration, b: &Calibration) -> bool {
     a.pixel_width == b.pixel_width
         && a.pixel_height == b.pixel_height
@@ -834,6 +842,9 @@ pub fn images_to_stack(
 
     let mut doc = ImageDocument::new_stack(title, width, height, slices)?;
     doc.slice_labels = labels;
+    if plan.calibration.is_some() && doc.plane().bit_depth() == two_d[0].plane().bit_depth() {
+        doc.density = two_d[0].density.clone();
+    }
     doc.calibration = plan
         .calibration
         .clone()
@@ -914,7 +925,7 @@ fn actual_range(plane: &PixelPlane) -> DisplayRange {
 
 /// `ImageStack.getShortSliceLabel(n)` (ImageStack.java 282-295): cut at the
 /// first newline, drop a four-character extension, cap at 60 characters.
-fn short_slice_label(label: Option<&str>) -> Option<String> {
+pub(crate) fn short_slice_label(label: Option<&str>) -> Option<String> {
     let label = label?;
     let chars: Vec<char> = label.chars().collect();
     let newline = chars.iter().position(|&c| c == '\n');
@@ -979,6 +990,7 @@ pub fn stack_to_images(source: &ImageDocument) -> Result<Vec<ImageDocument>, Sta
         let mut doc = ImageDocument::new(title, source.width, source.height, plane.clone())?;
         // StackEditor.java 274-275: the stack calibration is copied.
         doc.calibration = source.calibration.clone();
+        doc.density = source.density.clone();
         // ImageStack.getProcessor applies the stack's stored range, which
         // ImagePlus.getStack refreshes from the current processor
         // (ImageStack.java 330-331, ImagePlus.java 1791-1797).

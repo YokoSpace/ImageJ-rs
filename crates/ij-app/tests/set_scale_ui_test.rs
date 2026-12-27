@@ -355,3 +355,109 @@ fn calibrate_density_dialog() {
     app.apply_calibrate().unwrap();
     assert_eq!(app.session.active_doc().unwrap().density_value(3.), 3.);
 }
+
+#[test]
+fn saved_scale_removal_prompts_only_for_changed_calibration() {
+    // ScaleDialog.java 92-112 compares the calibration at OK.
+    let path = std::env::temp_dir().join(format!("ij-scale-{}.tif", std::process::id()));
+    let mut doc = ij_core::ImageDocument::new_ramp_8bit("scaled", 16, 16).unwrap();
+    doc.calibration.apply_scale(2.0, 1.0, 1.0, "µm");
+    ij_io::save_tiff(&path, &doc).unwrap();
+    let mut app = ImageJApp::new();
+    let id = app.open_tiff_file(path.clone()).unwrap();
+    assert_eq!(app.session.active_doc().unwrap().calibration.pixel_width, 0.5);
+    app.open_set_scale_dialog();
+    app.remove_scale_from_dialog().unwrap();
+    assert!(!app.session.is_dirty(id));
+    app.apply_set_scale_dialog().unwrap();
+    assert!(app.session.is_dirty(id));
+    assert!(!app.request_close_window(id));
+    assert!(app.confirm_pending_close_save(Some(path.clone())).unwrap());
+
+    let id = app.open_tiff_file(path.clone()).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(app.session.active_doc().unwrap().calibration, Calibration::default());
+    app.open_set_scale_dialog();
+    app.remove_scale_from_dialog().unwrap();
+    app.apply_set_scale_dialog().unwrap();
+    assert!(!app.session.is_dirty(id));
+    assert!(app.request_close_window(id));
+}
+
+#[test]
+fn set_scale_requires_original_image_and_no_pending_confirmation() {
+    // ScaleDialog.java 19, 92-112 uses the setup image. Area is 16² × pixel size².
+    for remove in [false, true] {
+        let mut app = ImageJApp::new();
+        let b = app.open_ramp_8bit("B", 16, 16).unwrap();
+        let a = app.open_ramp_8bit("A", 16, 16).unwrap();
+        app.session
+            .active_doc_mut()
+            .unwrap()
+            .calibration
+            .apply_scale(2.0, 1.0, 1.0, "µm");
+        app.session.set_dirty(a, false);
+        app.session.set_dirty(b, false);
+        let original = app.session.active_doc().unwrap().calibration.clone();
+        let before = app.session.macro_recorder.clone();
+        let check_b = |app: &ImageJApp| {
+            let doc = app.session.get_image(b).unwrap();
+            assert_eq!(doc.calibration, Calibration::default());
+            assert_eq!(doc.measure().unwrap().area, 256.0);
+            assert!(!app.session.is_dirty(b));
+        };
+        app.open_set_scale_dialog();
+        if remove {
+            app.remove_scale_from_dialog().unwrap();
+        } else {
+            app.set_scale.distance = 4.0;
+            app.set_scale.known = 1.0;
+            app.set_scale.unit = "mm".into();
+        }
+        app.set_active_window(b).unwrap();
+        assert!(app.apply_set_scale_dialog().is_err());
+        check_b(&app);
+        assert_eq!(app.session.macro_recorder, before);
+        assert!(!app.session.is_dirty(a));
+        app.set_active_window(a).unwrap();
+        app.pending_revert = Some(a);
+        assert!(app.apply_set_scale_dialog().is_err());
+        app.pending_revert = None;
+        assert!(!app.session.is_dirty(a));
+        app.session.set_dirty(a, true);
+        assert!(!app.request_close_window(a));
+        assert!(app.apply_set_scale_dialog().is_err());
+        app.confirm_pending_close_cancel();
+        app.session.set_dirty(a, false);
+        let doc = app.session.get_image(a).unwrap();
+        assert_eq!(doc.calibration, original);
+        assert_eq!(doc.measure().unwrap().area, 64.0);
+        assert_eq!(app.session.macro_recorder, before);
+
+        app.apply_set_scale_dialog().unwrap();
+        let doc = app.session.get_image(a).unwrap();
+        assert_eq!(
+            doc.measure().unwrap().area,
+            if remove { 256.0 } else { 16.0 }
+        );
+        assert_eq!(doc.calibration.unit, if remove { "pixel" } else { "mm" });
+        assert!(app.session.is_dirty(a));
+        assert_eq!(app.session.macro_recorder.len(), before.len() + 1);
+        let expected = if remove {
+            "Image.removeScale;"
+        } else {
+            r#"run("Set Scale...", "distance=4 known=1 pixel=1 unit=mm");"#
+        };
+        assert_eq!(app.session.macro_recorder.last().unwrap(), expected);
+        check_b(&app);
+
+        app.open_set_scale_dialog();
+        let recorded = app.session.macro_recorder.clone();
+        app.session.set_dirty(a, false);
+        assert!(app.request_close_window(a));
+        app.set_active_window(b).unwrap();
+        assert!(app.apply_set_scale_dialog().is_err());
+        assert_eq!(app.session.macro_recorder, recorded);
+        check_b(&app);
+    }
+}

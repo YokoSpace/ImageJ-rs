@@ -211,7 +211,7 @@ fn median_projection(
     let mut values = vec![0f32; slice_count];
     for (i, pixel) in out.iter_mut().enumerate() {
         for (j, slice) in source.slices[start..stop].iter().enumerate() {
-            values[j] = slice_value(slice, i);
+            values[j] = source.density_value(slice_value(slice, i) as f64) as f32;
         }
         values.sort_by(|a, b| java_float_compare(*a, *b));
         let middle = slice_count / 2;
@@ -519,9 +519,8 @@ pub fn project_frames(
     };
     result.calibration = source.calibration.clone();
     result.density = source.density.clone();
-    if let (PixelPlane::Gray32(_), Some(d)) = (&result.slices[0], &mut result.density) {
-        d.coefficients.clear();
-        d.zero_clip = false;
+    if matches!(result.slices[0], PixelPlane::Gray32(_)) {
+        result.retain_value_unit();
     }
     Ok(result)
 }

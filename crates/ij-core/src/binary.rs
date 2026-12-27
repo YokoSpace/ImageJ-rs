@@ -172,11 +172,7 @@ impl ImageDocument {
             }
         }
         // Undo.reset() (Thresholder.java 118).
-        self.snapshot = None;
-        self.snapshot_dimensions = None;
-        self.snapshot_display_range = None;
-        self.snapshot_byte_lut_unscaled = None;
-        self.snapshot_lut = None;
+        self.clear_snapshot();
 
         // Thresholder.java 214-228, 244-249, 387: the palette belongs to
         // the whole stack, even when applyTable targets just one slice.

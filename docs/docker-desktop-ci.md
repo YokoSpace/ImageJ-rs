@@ -18,6 +18,13 @@ unset COMPOSE_FILE
 ./docker/ci check ij-app new_image_ui_test file_new_menu_wires_new_image
 ```
 
+同じ変更に対する回帰テストを複数指定するときは、3引数の組を繰り返す。各テストは完全一致で1件の成功を要求し、ログを `test.log`、`test-2.log` の順に残す。全件が通ってからワークスペース検証とデスクトップスモークを各1回実行する。
+
+```sh
+./docker/ci check ij-app new_image_ui_test file_new_menu_wires_new_image \
+  ij-cli slice1_replay slice1_macro_recreates_results_and_tiff
+```
+
 開発用の構成はホストの `crates/` を読み取り専用でマウントする。このツリー内の編集は即時反映される。ツールや依存設定を編集したら `./docker/ci up` で再ビルドする。
 
 すべての受け入れ条件を確認し、最終コマンドが終了コード 0 で `TEST_OK <名前>`、`VERIFY_ALL_OK`、`DESKTOP_SMOKE_OK`、`evidence: <パス>` を出したら完了。ネイティブ操作に固有の Issue は、その操作と期待結果も実際のウィンドウで確認する。標準 smoke の検証範囲は起動から Ctrl+Q による正常終了まで。
@@ -68,5 +75,7 @@ id=$(./docker/ci windows | awk -F '\t' '$2 == "ImageJ 1.54u" {print $1; exit}')
 ## GitHub Actions と完了報告
 
 Desktop CI は push、pull request、手動実行で起動する。`docker/tests/ci-errors.sh` でラッパーの異常系を先に試し、Linux で最終ゲートを実行する。Actions の `desktop-evidence` アーティファクトには成功時も失敗時もその時点までのログが入る。保存期間は7日間。
+
+macOS ジョブでは `./tools/check_macos.sh` が既存の終了デリゲートの引き継ぎ、Objective-C メソッド登録、実際の AppKit メニューから未保存画像を閉じる際の確認をデバッグビルドで検証する。各テストの名前と成功件数を `verification/evidence/macos/` に記録し、Actions では `macos-evidence` として7日間保存する。ローカルでは GUI にログインした Mac で実行する。テストが0件の場合やウィンドウを開けない場合は失敗となる。
 
 報告には Issue の受け入れ条件、RED/GREEN のテスト名、最終ゲートの終了コードとマーカー、証跡のパスを記す。停止条件に達した場合は、失敗したステップ、最初の原因行、試した修正を残す。

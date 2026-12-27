@@ -412,31 +412,82 @@ fn plane_encoding_info(
     })
 }
 
-fn encode_plane(plane: &PixelPlane) -> Vec<u8> {
-    match plane {
-        PixelPlane::Gray8(v) | PixelPlane::Color256 { pixels: v, .. } => v.clone(),
-        PixelPlane::Gray16(v) => {
-            let mut bytes = Vec::with_capacity(v.len() * 2);
-            for &px in v {
-                bytes.extend_from_slice(&px.to_le_bytes());
-            }
-            bytes
+#[derive(Clone, Copy)]
+enum TiffOrder {
+    Little,
+    Big,
+}
+
+impl TiffOrder {
+    fn for_document(doc: &ImageDocument) -> Self {
+        // ImageJ 1.54u masks away the UTF-16 high byte when reading little-endian
+        // slice labels and properties (TiffDecoder.java:716,785).
+        if doc
+            .slice_labels
+            .iter()
+            .flatten()
+            .chain(&doc.slice_label_property)
+            .any(|s| !s.is_ascii())
+        {
+            Self::Big
+        } else {
+            Self::Little
         }
-        PixelPlane::Gray32(v) => {
-            let mut bytes = Vec::with_capacity(v.len() * 4);
-            for &px in v {
-                bytes.extend_from_slice(&px.to_le_bytes());
-            }
-            bytes
+    }
+
+    fn u16(self, value: u16) -> [u8; 2] {
+        match self {
+            Self::Little => value.to_le_bytes(),
+            Self::Big => value.to_be_bytes(),
         }
-        PixelPlane::ColorRgb(v) => {
-            let mut bytes = Vec::with_capacity(v.len() * 3);
-            for &px in v {
-                bytes.push(((px >> 16) & 0xff) as u8);
-                bytes.push(((px >> 8) & 0xff) as u8);
-                bytes.push((px & 0xff) as u8);
+    }
+
+    fn u32(self, value: u32) -> [u8; 4] {
+        match self {
+            Self::Little => value.to_le_bytes(),
+            Self::Big => value.to_be_bytes(),
+        }
+    }
+
+    fn f64(self, value: f64) -> [u8; 8] {
+        match self {
+            Self::Little => value.to_le_bytes(),
+            Self::Big => value.to_be_bytes(),
+        }
+    }
+
+    fn write_plane(self, bytes: &mut Vec<u8>, plane: &PixelPlane) {
+        match plane {
+            PixelPlane::Gray8(v) | PixelPlane::Color256 { pixels: v, .. } => {
+                bytes.extend_from_slice(v)
             }
-            bytes
+            PixelPlane::Gray16(v) => {
+                for &px in v {
+                    bytes.extend_from_slice(&self.u16(px));
+                }
+            }
+            PixelPlane::Gray32(v) => {
+                for &px in v {
+                    bytes.extend_from_slice(&self.u32(px.to_bits()));
+                }
+            }
+            PixelPlane::ColorRgb(v) => {
+                for &px in v {
+                    bytes.extend_from_slice(&px.to_be_bytes()[1..]);
+                }
+            }
+        }
+    }
+
+    fn write_ifd_entry(self, out: &mut Vec<u8>, tag: u16, field_type: u16, count: u32, value: u32) {
+        out.extend_from_slice(&self.u16(tag));
+        out.extend_from_slice(&self.u16(field_type));
+        out.extend_from_slice(&self.u32(count));
+        if field_type == 3 && count == 1 {
+            out.extend_from_slice(&self.u16(value as u16));
+            out.extend_from_slice(&[0, 0]);
+        } else {
+            out.extend_from_slice(&self.u32(value));
         }
     }
 }
@@ -739,7 +790,7 @@ fn encode_line_roi(line: &LineRoi) -> Result<Vec<u8>, IoError> {
     Ok(out)
 }
 
-fn encode_document_metadata(doc: &ImageDocument) -> Result<Option<(Vec<u8>, Vec<u8>)>, IoError> {
+fn encode_document_metadata(doc: &ImageDocument, order: TiffOrder) -> Result<Option<(Vec<u8>, Vec<u8>)>, IoError> {
     if doc.slice_labels.len() != doc.slices.len() {
         return Err(IoError::UnsupportedFormat(
             "slice label count differs from stack size".into(),
@@ -780,6 +831,9 @@ fn encode_document_metadata(doc: &ImageDocument) -> Result<Option<(Vec<u8>, Vec<
         }
         properties.extend(["CurrentLUT", name]);
     }
+    if let Some(label) = doc.slice_label_property.as_deref().filter(|s| !s.is_empty()) {
+        properties.extend(["Slice_Label", label]);
+    }
     if !has_labels && !write_ranges && !write_luts && roi.is_none() && properties.is_empty() {
         return Ok(None);
     }
@@ -790,28 +844,28 @@ fn encode_document_metadata(doc: &ImageDocument) -> Result<Option<(Vec<u8>, Vec<
         + u32::from(!properties.is_empty());
     let header_size = 4 + types * 8;
     let mut counts = Vec::new();
-    counts.extend_from_slice(&header_size.to_le_bytes());
+    counts.extend_from_slice(&order.u32(header_size));
     let mut data = Vec::new();
-    data.extend_from_slice(&META_MAGIC.to_le_bytes());
+    data.extend_from_slice(&order.u32(META_MAGIC));
     if has_labels {
-        data.extend_from_slice(&META_LABELS.to_le_bytes());
-        data.extend_from_slice(&(doc.slice_labels.len() as u32).to_le_bytes());
+        data.extend_from_slice(&order.u32(META_LABELS));
+        data.extend_from_slice(&order.u32(doc.slice_labels.len() as u32));
     }
     if write_ranges {
-        data.extend_from_slice(&META_RANGES.to_le_bytes());
-        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&order.u32(META_RANGES));
+        data.extend_from_slice(&order.u32(1));
     }
     if write_luts {
-        data.extend_from_slice(&META_LUTS.to_le_bytes());
-        data.extend_from_slice(&(doc.n_channels.to_le_bytes()));
+        data.extend_from_slice(&order.u32(META_LUTS));
+        data.extend_from_slice(&order.u32(doc.n_channels));
     }
     if roi.is_some() {
-        data.extend_from_slice(&META_ROI.to_le_bytes());
-        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&order.u32(META_ROI));
+        data.extend_from_slice(&order.u32(1));
     }
     if !properties.is_empty() {
-        data.extend_from_slice(&META_PROPERTIES.to_le_bytes());
-        data.extend_from_slice(&(properties.len() as u32).to_le_bytes());
+        data.extend_from_slice(&order.u32(META_PROPERTIES));
+        data.extend_from_slice(&order.u32(properties.len() as u32));
     }
     let mut payload = Vec::new();
     if has_labels {
@@ -822,24 +876,24 @@ fn encode_document_metadata(doc: &ImageDocument) -> Result<Option<(Vec<u8>, Vec<
                 .checked_mul(2)
                 .and_then(|len| u32::try_from(len).ok())
                 .ok_or_else(|| IoError::TooLarge("slice label exceeds TIFF limits".into()))?;
-            counts.extend_from_slice(&byte_len.to_le_bytes());
+            counts.extend_from_slice(&order.u32(byte_len));
             for unit in encoded {
-                payload.extend_from_slice(&unit.to_le_bytes());
+                payload.extend_from_slice(&order.u16(unit));
             }
         }
     }
     if let Some(composite) = composite {
         let byte_len = u32::try_from(composite.channels.len() * 16)
             .map_err(|_| IoError::TooLarge("composite display ranges exceed TIFF limits".into()))?;
-        counts.extend_from_slice(&byte_len.to_le_bytes());
+        counts.extend_from_slice(&order.u32(byte_len));
         for channel in &composite.channels {
-            payload.extend_from_slice(&channel.display_range.min.to_le_bytes());
-            payload.extend_from_slice(&channel.display_range.max.to_le_bytes());
+            payload.extend_from_slice(&order.f64(channel.display_range.min));
+            payload.extend_from_slice(&order.f64(channel.display_range.max));
         }
         if write_luts {
             for channel in &composite.channels {
                 validate_lut(&channel.lut)?;
-                counts.extend_from_slice(&768u32.to_le_bytes());
+                counts.extend_from_slice(&order.u32(768));
                 payload.extend_from_slice(&channel.lut.r);
                 payload.extend_from_slice(&channel.lut.g);
                 payload.extend_from_slice(&channel.lut.b);
@@ -849,23 +903,24 @@ fn encode_document_metadata(doc: &ImageDocument) -> Result<Option<(Vec<u8>, Vec<
     if let Some(roi) = roi {
         let byte_len = u32::try_from(roi.len())
             .map_err(|_| IoError::TooLarge("ROI metadata exceeds TIFF limits".into()))?;
-        counts.extend_from_slice(&byte_len.to_le_bytes());
+        counts.extend_from_slice(&order.u32(byte_len));
         payload.extend_from_slice(&roi);
     }
     for value in properties {
         let start = payload.len();
         for unit in value.encode_utf16() {
-            payload.extend_from_slice(&unit.to_le_bytes());
+            payload.extend_from_slice(&order.u16(unit));
         }
         let len = u32::try_from(payload.len() - start)
             .map_err(|_| IoError::TooLarge("image property exceeds TIFF limits".into()))?;
-        counts.extend_from_slice(&len.to_le_bytes());
+        counts.extend_from_slice(&order.u32(len));
     }
     data.extend_from_slice(&payload);
     Ok(Some((counts, data)))
 }
 
-/// Writes one uncompressed little-endian TIFF IFD per stack slice. The pixel
+/// Writes one uncompressed TIFF IFD per slice. Non-ASCII slice labels use
+/// big-endian encoding for ImageJ compatibility, otherwise little-endian. The pixel
 /// arrays are contiguous at the start of the file and the IFD chain follows
 /// them, so ImageJ's `Opener.allSameSizeAndType` sees a contiguous stack
 /// (original_imagej/ij/io/Opener.java lines 795-813).
@@ -906,8 +961,8 @@ fn encode_document_metadata(doc: &ImageDocument) -> Result<Option<(Vec<u8>, Vec<
 /// Single-plane z-spacing is omitted, matching FileSaver.java 763-772.
 ///
 /// Not part of the Rust model and therefore not written: x/y/z origins, time
-/// units/frame interval/fps/loop, y/z units, density calibration (`cf`/
-/// `vunit`), overlays, and image properties other than `CompositeProjection` and `CurrentLUT`.
+/// units/frame interval/fps/loop, y/z units, overlays, and image properties
+/// other than `CompositeProjection`, `CurrentLUT` and `Slice_Label`.
 pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoError> {
     let path = path.as_ref();
     let width = doc.width;
@@ -1000,7 +1055,8 @@ pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoEr
         text.push('\0');
         text.into_bytes()
     });
-    let metadata = encode_document_metadata(doc)?;
+    let order = TiffOrder::for_document(doc);
+    let metadata = encode_document_metadata(doc, order)?;
     let scaled = calibration_is_scaled(doc);
     let num_tags: u16 = NUM_IFD_TAGS
         + u16::from(description.is_some())
@@ -1046,14 +1102,16 @@ pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoEr
     let total_size = usize::try_from(total_size).map_err(|_| too_large())?;
 
     // Encode only after the layout is known to fit in classic TIFF.
-    let encoded: Vec<Vec<u8>> = doc.slices.iter().map(encode_plane).collect();
     let mut out = Vec::with_capacity(total_size);
-    out.extend_from_slice(b"II");
-    out.extend_from_slice(&42u16.to_le_bytes());
-    out.extend_from_slice(&(ifd_start as u32).to_le_bytes());
+    out.extend_from_slice(match order {
+        TiffOrder::Little => b"II",
+        TiffOrder::Big => b"MM",
+    });
+    out.extend_from_slice(&order.u16(42));
+    out.extend_from_slice(&order.u32(ifd_start as u32));
 
-    for bytes in &encoded {
-        out.extend_from_slice(bytes);
+    for plane in &doc.slices {
+        order.write_plane(&mut out, plane);
     }
     while (out.len() as u64) < ifd_start {
         out.push(0);
@@ -1066,18 +1124,18 @@ pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoEr
         } else {
             0
         };
-        out.extend_from_slice(&num_tags.to_le_bytes());
-        write_ifd_entry(&mut out, TAG_IMAGE_WIDTH, 4, 1, width);
-        write_ifd_entry(&mut out, TAG_IMAGE_LENGTH, 4, 1, height);
+        out.extend_from_slice(&order.u16(num_tags));
+        order.write_ifd_entry(&mut out, TAG_IMAGE_WIDTH, 4, 1, width);
+        order.write_ifd_entry(&mut out, TAG_IMAGE_LENGTH, 4, 1, height);
         if samples_per_pixel == 3 {
-            write_ifd_entry(&mut out, TAG_BITS_PER_SAMPLE, 3, 3, tag_data_offset as u32);
+            order.write_ifd_entry(&mut out, TAG_BITS_PER_SAMPLE, 3, 3, tag_data_offset as u32);
         } else {
-            write_ifd_entry(&mut out, TAG_BITS_PER_SAMPLE, 3, 1, bits_per_sample as u32);
+            order.write_ifd_entry(&mut out, TAG_BITS_PER_SAMPLE, 3, 1, bits_per_sample as u32);
         }
-        write_ifd_entry(&mut out, TAG_COMPRESSION, 3, 1, 1);
-        write_ifd_entry(&mut out, TAG_PHOTO_INTERP, 3, 1, photo_interp as u32);
+        order.write_ifd_entry(&mut out, TAG_COMPRESSION, 3, 1, 1);
+        order.write_ifd_entry(&mut out, TAG_PHOTO_INTERP, 3, 1, photo_interp as u32);
         if let Some(desc) = &description {
-            write_ifd_entry(
+            order.write_ifd_entry(
                 &mut out,
                 TAG_IMAGE_DESCRIPTION,
                 2,
@@ -1085,22 +1143,22 @@ pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoEr
                 description_offset as u32,
             );
         }
-        write_ifd_entry(&mut out, TAG_STRIP_OFFSETS, 4, 1, strip_offset);
-        write_ifd_entry(
+        order.write_ifd_entry(&mut out, TAG_STRIP_OFFSETS, 4, 1, strip_offset);
+        order.write_ifd_entry(
             &mut out,
             TAG_SAMPLES_PER_PIXEL,
             3,
             1,
             samples_per_pixel as u32,
         );
-        write_ifd_entry(&mut out, TAG_ROWS_PER_STRIP, 4, 1, height);
-        write_ifd_entry(&mut out, TAG_STRIP_BYTE_COUNTS, 4, 1, data_len as u32);
+        order.write_ifd_entry(&mut out, TAG_ROWS_PER_STRIP, 4, 1, height);
+        order.write_ifd_entry(&mut out, TAG_STRIP_BYTE_COUNTS, 4, 1, data_len as u32);
         if scaled {
             // TiffEncoder.writeIFD (TiffEncoder.java 302-312) writes one
             // RATIONAL per axis plus a ResolutionUnit.
-            write_ifd_entry(&mut out, TAG_X_RESOLUTION, 5, 1, scale_offset as u32);
-            write_ifd_entry(&mut out, TAG_Y_RESOLUTION, 5, 1, (scale_offset + 8) as u32);
-            write_ifd_entry(
+            order.write_ifd_entry(&mut out, TAG_X_RESOLUTION, 5, 1, scale_offset as u32);
+            order.write_ifd_entry(&mut out, TAG_Y_RESOLUTION, 5, 1, (scale_offset + 8) as u32);
+            order.write_ifd_entry(
                 &mut out,
                 TAG_RESOLUTION_UNIT,
                 3,
@@ -1109,19 +1167,19 @@ pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoEr
             );
         }
         if palette.is_some() {
-            write_ifd_entry(&mut out, TAG_COLOR_MAP, 3, 768, color_map_offset as u32);
+            order.write_ifd_entry(&mut out, TAG_COLOR_MAP, 3, 768, color_map_offset as u32);
         }
-        write_ifd_entry(&mut out, TAG_SAMPLE_FORMAT, 3, 1, sample_format as u32);
+        order.write_ifd_entry(&mut out, TAG_SAMPLE_FORMAT, 3, 1, sample_format as u32);
         if let Some((counts, data)) = &metadata {
             // MetaDataByteCounts is a UINT32 array; MetaData is a byte blob.
-            write_ifd_entry(
+            order.write_ifd_entry(
                 &mut out,
                 TAG_META_DATA_BYTE_COUNTS,
                 4,
                 (counts.len() / 4) as u32,
                 metadata_counts_offset as u32,
             );
-            write_ifd_entry(
+            order.write_ifd_entry(
                 &mut out,
                 TAG_META_DATA,
                 1,
@@ -1129,13 +1187,13 @@ pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoEr
                 metadata_offset as u32,
             );
         }
-        out.extend_from_slice(&next_ifd.to_le_bytes());
+        out.extend_from_slice(&order.u32(next_ifd));
     }
 
     if samples_per_pixel == 3 {
-        out.extend_from_slice(&8u16.to_le_bytes());
-        out.extend_from_slice(&8u16.to_le_bytes());
-        out.extend_from_slice(&8u16.to_le_bytes());
+        out.extend_from_slice(&order.u16(8));
+        out.extend_from_slice(&order.u16(8));
+        out.extend_from_slice(&order.u16(8));
     }
     if let Some(desc) = &description {
         out.extend_from_slice(desc);
@@ -1149,7 +1207,7 @@ pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoEr
         // v*257 keeps both TIFF readers and ImageJ lossless.
         for channel in [&lut.r, &lut.g, &lut.b] {
             for &value in channel {
-                out.extend_from_slice(&(u16::from(value) * 257).to_le_bytes());
+                out.extend_from_slice(&order.u16(u16::from(value) * 257));
             }
         }
     }
@@ -1158,10 +1216,10 @@ pub fn save_tiff(path: impl AsRef<Path>, doc: &ImageDocument) -> Result<(), IoEr
             out.push(0);
         }
         let (x_num, x_den, y_num, y_den) = resolution_rationals(doc);
-        out.extend_from_slice(&x_num.to_le_bytes());
-        out.extend_from_slice(&x_den.to_le_bytes());
-        out.extend_from_slice(&y_num.to_le_bytes());
-        out.extend_from_slice(&y_den.to_le_bytes());
+        out.extend_from_slice(&order.u32(x_num));
+        out.extend_from_slice(&order.u32(x_den));
+        out.extend_from_slice(&order.u32(y_num));
+        out.extend_from_slice(&order.u32(y_den));
     }
     if let Some((counts, data)) = &metadata {
         while (out.len() as u64) < metadata_counts_offset {
@@ -1322,14 +1380,14 @@ fn write_atomic_with(fs_impl: &dyn AtomicFileSystem, path: &Path, bytes: &[u8]) 
         Ok(metadata) if metadata.is_dir() => {
             return Err(io::Error::new(
                 io::ErrorKind::IsADirectory,
-                format!("cannot save TIFF over directory {}", destination.display()),
+                format!("cannot save over directory {}", destination.display()),
             ));
         }
         Ok(metadata) if !metadata.is_file() => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "cannot save TIFF over non-regular file {}",
+                    "cannot save over non-regular file {}",
                     destination.display()
                 ),
             ));
@@ -2306,7 +2364,8 @@ fn read_color_map(bytes: &[u8], start: usize, le: bool) -> Result<Box<Lut256>, I
 ///
 /// Metadata that `ImageDocument` cannot represent is rejected instead of being
 /// dropped: image Info/plot metadata, overlay metadata, image properties other
-/// than `CompositeProjection` and `CurrentLUT`, and origin/time/yunit/zunit/density calibration keys.
+/// than `CompositeProjection`, `CurrentLUT` and `Slice_Label`, and unsupported
+/// origin/time/yunit/zunit/density calibration keys.
 /// Non-composite per-channel LUT or differing range metadata is also rejected.
 /// A uniform non-composite per-channel display range is restored. A single
 /// `roi ` record is restored for rectangle, oval, polygon and line selections
@@ -3398,6 +3457,14 @@ fn apply_imagej_metadata(
                 for pair in entry.payloads.chunks_exact(2) {
                     let key = decode_metadata_utf16(&pair[0], le, "image-property key")?;
                     let value = decode_metadata_utf16(&pair[1], le, "image-property value")?;
+                    if key == "Slice_Label" {
+                        // StackWriter.java:124-130 stores this separately from stack labels.
+                        if doc.slice_label_property.is_some() {
+                            return Err(IoError::Malformed("duplicate Slice_Label".into()));
+                        }
+                        doc.slice_label_property = (!value.is_empty()).then_some(value);
+                        continue;
+                    }
                     if key == "CurrentLUT" {
                         if value.is_empty() || doc.current_lut_name.is_some() {
                             return Err(IoError::Malformed("empty or duplicate CurrentLUT".into()));
@@ -3584,18 +3651,6 @@ fn property_u32(props: &std::collections::BTreeMap<String, String>, key: &str) -
         Some(value as u32)
     } else {
         None
-    }
-}
-
-fn write_ifd_entry(out: &mut Vec<u8>, tag: u16, field_type: u16, count: u32, value: u32) {
-    out.extend_from_slice(&tag.to_le_bytes());
-    out.extend_from_slice(&field_type.to_le_bytes());
-    out.extend_from_slice(&count.to_le_bytes());
-    if field_type == 3 && count == 1 {
-        out.extend_from_slice(&(value as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-    } else {
-        out.extend_from_slice(&value.to_le_bytes());
     }
 }
 

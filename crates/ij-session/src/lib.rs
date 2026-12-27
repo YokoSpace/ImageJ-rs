@@ -945,6 +945,30 @@ enum RasterSaveFormat {
 }
 
 impl RasterSaveFormat {
+    fn for_path(path: &std::path::Path) -> Self {
+        let extension = path
+            .extension()
+            .map(|value| value.to_string_lossy().to_ascii_lowercase());
+        match detect_image_format(path) {
+            Ok(ImageFileFormat::Png) => RasterSaveFormat::Png,
+            Ok(ImageFileFormat::Jpeg) => RasterSaveFormat::Jpeg,
+            Ok(ImageFileFormat::Gif) => RasterSaveFormat::Gif,
+            Ok(ImageFileFormat::Bmp) => RasterSaveFormat::Bmp,
+            Ok(ImageFileFormat::Tiff) => RasterSaveFormat::Tiff,
+            Err(_) => match extension.as_deref() {
+                Some("png") => RasterSaveFormat::Png,
+                Some("jpg" | "jpeg") => RasterSaveFormat::Jpeg,
+                Some("gif") => RasterSaveFormat::Gif,
+                Some("bmp") => RasterSaveFormat::Bmp,
+                _ => RasterSaveFormat::Tiff,
+            },
+        }
+    }
+
+    fn saves_all_planes(self, doc: &ImageDocument) -> bool {
+        doc.stack_size() == 1 || matches!(self, Self::Tiff | Self::Gif)
+    }
+
     fn macro_label(self) -> &'static str {
         match self {
             Self::Tiff => "Tiff",
@@ -965,6 +989,8 @@ pub struct Session {
     pub results: ResultsTable,
     pub macro_recorder: Vec<String>,
     dirty_images: BTreeSet<ImageId>,
+    // ContrastEnhancer.java:20-41 leaves ImagePlus.changes untouched.
+    unsaved_contrast: BTreeSet<ImageId>,
     preview_display_ranges: BTreeMap<ImageId, DisplayRange>,
     /// Last image path this document was opened from or successfully saved to.
     /// `FileSaver.save()` re-saves an image opened from disk at this path instead
@@ -1159,13 +1185,11 @@ impl Session {
             ticket.expected.slices.len(),
             doc.snapshot.take(),
         );
-        doc.snapshot = snapshot;
         if mark_dirty {
-            doc.snapshot_display_range = None;
-            doc.snapshot_byte_lut_unscaled = None;
-            doc.snapshot_lut = None;
+            doc.clear_snapshot();
             self.dirty_images.insert(ticket.target);
         }
+        doc.snapshot = snapshot;
         self.bump_image_revision(ticket.target);
 
         let safe_class = run_class.replace(['\n', '\r'], " ");
@@ -1509,6 +1533,32 @@ impl Session {
         Ok(outcome)
     }
 
+    fn append_measurements(
+        &mut self,
+        roi_name: Option<&str>,
+    ) -> Result<MeasurementSummary, SessionError> {
+        let mut rows = self
+            .active_doc()?
+            .measure_rows_with_config(self.results.config)?;
+        let stats = rows.last().cloned().ok_or(CoreError::EmptySelection)?;
+        // Analyzer.saveResults writes the image name into the Label
+        // column when Display label is on (Analyzer.java 554-555).
+        if self.results.config.contains(MeasurementFlags::LABELS) {
+            let label = self.active_doc()?.results_label_with_roi(roi_name);
+            self.results.row_labels = true;
+            for row in &mut rows {
+                row.label = label.clone();
+            }
+        }
+        // Analyzer.saveResults clears the trailing summary rows before
+        // it appends (Analyzer.java 544-548, 726-732).
+        self.results.clear_summary();
+        for row in rows {
+            self.results.push(row);
+        }
+        Ok(stats)
+    }
+
     pub fn dispatch(&mut self, cmd: Command) -> Result<CommandOutcome, SessionError> {
         match cmd {
             Command::NewRamp8Bit {
@@ -1564,17 +1614,43 @@ impl Session {
                 Ok(CommandOutcome::ImageOpened(id))
             }
             Command::ImportRaw { path, options } => {
-                let doc = ij_io::load_raw(path, options)?;
+                let doc = ij_io::load_raw(&path, options)?;
+                use ij_io::RawType::*;
+                let kind = match options.kind {
+                    U8 => "8-bit",
+                    I16 => "16-bit Signed",
+                    U16 => "16-bit Unsigned",
+                    I32 => "32-bit Signed",
+                    U32 => "32-bit Unsigned",
+                    F32 => "32-bit Real",
+                    F64 => "64-bit Real",
+                    Rgb => "24-bit RGB",
+                    Bgr => "24-bit BGR",
+                };
+                self.macro_recorder.push(format!(
+                    "run(\"Raw...\", \"open=[{}] image=[{kind}] width={} height={} offset={} number={} gap={}{}\");",
+                    macro_string(&path.to_string_lossy()), options.width, options.height,
+                    options.offset, options.images, options.gap,
+                    if options.little_endian { " little-endian" } else { "" }
+                ));
                 self.save_roi();
                 Ok(CommandOutcome::ImageOpened(self.insert_doc(doc)))
             }
             Command::ImportTextImage { path } => {
-                let doc = ij_io::load_text_image(path)?;
+                let doc = ij_io::load_text_image(&path)?;
+                self.macro_recorder.push(format!(
+                    "run(\"Text Image... \", \"open=[{}]\");", macro_string(&path.to_string_lossy())
+                ));
                 self.save_roi();
                 Ok(CommandOutcome::ImageOpened(self.insert_doc(doc)))
             }
             Command::SaveRaw { path, little_endian } => {
                 ij_io::save_raw(&path, self.active_doc()?, little_endian)?;
+                let order = if little_endian { "save" } else { " " };
+                self.macro_recorder.push(format!(r#"run("Input/Output...", "{order}");"#));
+                self.macro_recorder.push(format!(
+                    r#"saveAs("Raw", "{}");"#, macro_string(&path.to_string_lossy())
+                ));
                 Ok(CommandOutcome::Saved(path))
             }
             Command::SaveTextImage { path } => {
@@ -1584,6 +1660,14 @@ impl Session {
                     precision = -precision;
                 }
                 ij_io::save_text_image(&path, self.active_doc()?, precision)?;
+                self.macro_recorder.push(format!(
+                    r#"run("Set Measurements...", "{}");"#,
+                    measurement_macro_options(*config)
+                ));
+                self.macro_recorder.push(format!(
+                    r#"saveAs("Text Image", "{}");"#,
+                    macro_string(&path.to_string_lossy())
+                ));
                 Ok(CommandOutcome::Saved(path))
             }
             Command::OpenTiff { path } | Command::OpenImage { path } => {
@@ -1591,9 +1675,9 @@ impl Session {
                 let remembered_path = std::path::absolute(&path)?;
                 let doc = load_image(&path)?;
                 self.macro_recorder
-                    .push(format!("open(\"{}\");", path.display()));
+                    .push(format!("open(\"{}\");", macro_string(&path.to_string_lossy())));
                 let id = self.insert_doc(doc);
-                self.dirty_images.remove(&id);
+                self.set_dirty(id, false);
                 self.saved_image_paths.insert(id, remembered_path);
                 Ok(CommandOutcome::ImageOpened(id))
             }
@@ -1614,7 +1698,7 @@ impl Session {
                 reverted.roi = saved_roi;
                 self.images.insert(id, reverted);
                 self.preview_display_ranges.remove(&id);
-                self.dirty_images.remove(&id);
+                self.set_dirty(id, false);
                 self.bump_image_revision(id);
                 self.macro_recorder.push("run(\"Revert\");".into());
                 Ok(CommandOutcome::Updated)
@@ -1689,7 +1773,14 @@ impl Session {
             }
             Command::EnhanceContrast { options } => {
                 let options = options.for_image(self.active_doc()?);
-                self.active_doc_mut()?.enhance_contrast(options)?;
+                let id = self.active_image.ok_or(SessionError::NoActiveImage)?;
+                let was_unsaved = self.unsaved_contrast.contains(&id);
+                let doc = self.active_doc_mut()?;
+                let changed = doc.enhance_contrast(options)?;
+                doc.snapshot_contrast_unsaved = doc.snapshot.is_some().then_some(was_unsaved);
+                if changed {
+                    self.unsaved_contrast.insert(id);
+                }
                 let mut args = format!("saturated={}", format_scale_number(options.saturated));
                 for (enabled, key) in [
                     (options.normalize, "normalize"),
@@ -2023,22 +2114,20 @@ impl Session {
                     .into_iter()
                     .filter_map(|index| self.roi_manager.get(index).cloned())
                     .collect::<Vec<_>>();
-                let config = self.results.config;
                 let doc = self.active_doc()?;
                 let current_slice = doc.current_slice;
                 let change_slices = doc.stack_size() > 1
                     && entries.iter().any(|entry| entry.hyperstack_position.is_some()
                         || (entry.stack_positioned && entry.slice > 1));
                 for entry in &entries {
-                    let row = {
+                    {
                         let doc = self.active_doc_mut()?;
                         if change_slices {
                             entry.restore_position(doc)?;
                         }
                         doc.roi = Some(entry.roi.clone());
-                        doc.measure_with_config(config)?
-                    };
-                    self.results.push(row);
+                    }
+                    self.append_measurements(Some(&entry.name))?;
                 }
                 if !entries.is_empty() {
                     self.active_doc_mut()?.set_slice(current_slice as i32)?;
@@ -2270,13 +2359,8 @@ impl Session {
                 // window unless both images are 32-bit. The recorded `create`
                 // and `32-bit` options are these effective values (the static
                 // fields hold them by the time Recorder runs, 176-179).
-                let both_gray32 = self
-                    .images
-                    .get(&id1)
-                    .map(|doc| matches!(doc.plane(), PixelPlane::Gray32(_)))
-                    .unwrap_or(false)
-                    && matches!(other.plane(), PixelPlane::Gray32(_));
-                let effective_create = create_window || (float_result && !both_gray32);
+                let (effective_create, float_result) = self.images[&id1]
+                    .calculator_options(&other, create_window, float_result);
                 let outcome = {
                     let doc = self
                         .images
@@ -2318,7 +2402,9 @@ impl Session {
                     options.push_str(" stack");
                 }
                 self.macro_recorder.push(format!(
-                    "imageCalculator(\"{options}\", \"{title1}\",\"{title2}\");"
+                    "imageCalculator(\"{options}\", \"{}\",\"{}\");",
+                    macro_string(&title1),
+                    macro_string(&title2)
                 ));
                 match result_id {
                     Some(new_id) => Ok(CommandOutcome::ImageOpened(new_id)),
@@ -3096,9 +3182,17 @@ impl Session {
             }
             Command::Undo => {
                 let doc = self.active_doc_mut()?;
+                let before_contrast = doc.snapshot_contrast_unsaved;
                 if doc.undo() {
                     self.macro_recorder.push("run(\"Undo\");".into());
-                    self.mark_active_dirty();
+                    let id = self.active_image.ok_or(SessionError::NoActiveImage)?;
+                    if let Some(was_unsaved) = before_contrast {
+                        if !was_unsaved {
+                            self.unsaved_contrast.remove(&id);
+                        }
+                    } else {
+                        self.mark_active_dirty();
+                    }
                     Ok(CommandOutcome::Undone)
                 } else {
                     // Undo.undo does nothing when there is no snapshot
@@ -3316,11 +3410,7 @@ impl Session {
                 // 472-481, GenericDialog.java 1238-1242). The aspect field is
                 // always recorded here so the macro does not depend on the
                 // dialog's smart-recording state.
-                let recorded_unit = if unit.is_empty() {
-                    "[]".to_string()
-                } else {
-                    unit
-                };
+                let recorded_unit = macro_string(&macro_option(&unit));
                 self.macro_recorder.push(format!(
                     "run(\"Set Scale...\", \"distance={} known={} pixel={} unit={}\");",
                     format_scale_number(distance),
@@ -3336,24 +3426,7 @@ impl Session {
                 Ok(CommandOutcome::Updated)
             }
             Command::Measure => {
-                let mut rows = self
-                    .active_doc()?
-                    .measure_rows_with_config(self.results.config)?;
-                let stats = rows.last().cloned().ok_or(CoreError::EmptySelection)?;
-                // Analyzer.saveResults writes the image name into the Label
-                // column when Display label is on (Analyzer.java 554-555).
-                if self.results.config.contains(MeasurementFlags::LABELS) {
-                    let label = self.active_doc()?.results_label();
-                    for row in &mut rows {
-                        row.label = label.clone();
-                    }
-                }
-                // Analyzer.saveResults clears the trailing summary rows before
-                // it appends (Analyzer.java 544-548, 726-732).
-                self.results.clear_summary();
-                for row in rows {
-                    self.results.push(row);
-                }
+                let stats = self.append_measurements(None)?;
                 self.macro_recorder.push("run(\"Measure\");".into());
                 Ok(CommandOutcome::Measured(stats))
             }
@@ -3462,7 +3535,7 @@ impl Session {
                 let tsv = self.results.to_tsv();
                 ij_io::write_atomic(&path, tsv.as_bytes())?;
                 self.macro_recorder
-                    .push(format!("saveAs(\"Results\", \"{}\");", path.display()));
+                    .push(format!("saveAs(\"Results\", \"{}\");", macro_string(&path.to_string_lossy())));
                 Ok(CommandOutcome::Saved(path))
             }
             Command::RunPluginFilterWithOptions {
@@ -3559,36 +3632,39 @@ impl Session {
         self.dirty_images.contains(&id)
     }
 
+    pub fn needs_save(&self, id: ImageId) -> bool {
+        self.is_dirty(id) || self.unsaved_contrast.contains(&id)
+    }
+
     pub fn set_dirty(&mut self, id: ImageId, dirty: bool) {
         if dirty {
             self.dirty_images.insert(id);
         } else {
             self.dirty_images.remove(&id);
+            self.unsaved_contrast.remove(&id);
+            if let Some(doc) = self.images.get_mut(&id) {
+                doc.snapshot_contrast_unsaved = None;
+            }
         }
     }
 
     pub fn any_dirty(&self) -> bool {
-        !self.dirty_images.is_empty()
+        !self.dirty_images.is_empty() || !self.unsaved_contrast.is_empty()
+    }
+
+    /// Keep single-plane resaves, but require a stack-capable destination for stacks.
+    pub fn resave_path(&self, id: ImageId) -> Option<&std::path::Path> {
+        let path = self.image_path(id)?;
+        let doc = self.images.get(&id)?;
+        RasterSaveFormat::for_path(path).saves_all_planes(doc).then_some(path)
     }
 
     pub fn save_image(&mut self, id: ImageId, path: &std::path::Path) -> Result<(), SessionError> {
-        let extension = path
-            .extension()
-            .map(|value| value.to_string_lossy().to_ascii_lowercase());
-        let format = match detect_image_format(path) {
-            Ok(ImageFileFormat::Png) => RasterSaveFormat::Png,
-            Ok(ImageFileFormat::Jpeg) => RasterSaveFormat::Jpeg,
-            Ok(ImageFileFormat::Gif) => RasterSaveFormat::Gif,
-            Ok(ImageFileFormat::Bmp) => RasterSaveFormat::Bmp,
-            Ok(ImageFileFormat::Tiff) => RasterSaveFormat::Tiff,
-            Err(_) => match extension.as_deref() {
-                Some("png") => RasterSaveFormat::Png,
-                Some("jpg" | "jpeg") => RasterSaveFormat::Jpeg,
-                Some("gif") => RasterSaveFormat::Gif,
-                Some("bmp") => RasterSaveFormat::Bmp,
-                _ => RasterSaveFormat::Tiff,
-            },
-        };
+        let format = RasterSaveFormat::for_path(path);
+        let doc = self.images.get(&id).ok_or(SessionError::NoActiveImage)?;
+        if !format.saves_all_planes(doc) {
+            return Err(IoError::InvalidImage("Choose TIFF to save the entire stack".into()).into());
+        }
         self.save_image_as(id, path, format)
     }
 
@@ -3607,12 +3683,14 @@ impl Session {
             RasterSaveFormat::Gif => save_gif(path, doc)?,
             RasterSaveFormat::Bmp => save_bmp(path, doc)?,
         }
-        self.dirty_images.remove(&id);
-        self.saved_image_paths.insert(id, remembered_path);
+        if format.saves_all_planes(doc) {
+            self.set_dirty(id, false);
+            self.saved_image_paths.insert(id, remembered_path);
+        }
         self.macro_recorder.push(format!(
             "saveAs(\"{}\", \"{}\");",
             format.macro_label(),
-            path.display()
+            macro_string(&path.to_string_lossy())
         ));
         Ok(())
     }
@@ -3650,7 +3728,7 @@ impl Session {
 
     pub fn close_image(&mut self, id: ImageId) -> bool {
         self.preview_display_ranges.remove(&id);
-        self.dirty_images.remove(&id);
+        self.set_dirty(id, false);
         self.saved_image_paths.remove(&id);
         self.image_revisions.remove(&id);
         self.transforms.remove(&id);
@@ -3775,6 +3853,7 @@ impl Session {
     pub fn close_all_images(&mut self) {
         self.preview_display_ranges.clear();
         self.dirty_images.clear();
+        self.unsaved_contrast.clear();
         self.saved_image_paths.clear();
         self.image_revisions.clear();
         self.transforms.clear();
@@ -3926,7 +4005,15 @@ fn zproject_hex_number(text: &str) -> Option<f64> {
     Some(sign * value)
 }
 
-fn macro_string(value: &str) -> String {
+pub fn macro_option(value: &str) -> String {
+    if value.is_empty() || value.contains(char::is_whitespace) || value.starts_with(['[', '\'', '&']) {
+        format!("[{value}]")
+    } else {
+        value.to_owned()
+    }
+}
+
+pub fn macro_string(value: &str) -> String {
     value
         .replace('\\', "\\\\")
         .replace('"', "\\\"")

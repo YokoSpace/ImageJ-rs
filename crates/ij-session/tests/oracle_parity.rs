@@ -30070,6 +30070,161 @@ fn density_tiff_statistics_and_signed_sum() {
     }
 }
 
+#[test]
+fn density_conversion_and_derivation() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saved.tif");
+    for kind in [16, 8, 0] {
+        for n in [1, 2] {
+            let planes = (0..n)
+                .map(|i| {
+                    if kind == 16 {
+                        PixelPlane::Gray16((32766 + i * 10..32774 + i * 10).collect())
+                    } else {
+                        PixelPlane::Gray8((0..8).map(|x| x + i as u8 * 10).collect())
+                    }
+                })
+                .collect();
+            let mut source = ImageDocument::new_stack("a.tif", 4, 2, planes).unwrap();
+            source.calibration.pixel_width = 2.;
+            if kind != 0 {
+                source.density = Some(ij_core::DensityCalibration {
+                    coefficients: if kind == 16 {
+                        vec![-32768., 1.]
+                    } else {
+                        vec![10., 2.]
+                    },
+                    unit: "OD".into(),
+                    zero_clip: kind == 8,
+                });
+            }
+            if kind == 8 && n == 1 {
+                let mut other = source.clone();
+                let stack = |other: &ImageDocument| {
+                    ij_core::stack_convert::images_to_stack(
+                        &[&source, other], &Default::default(), "mixed",
+                    ).unwrap().document
+                };
+                // Calibration.equals (Calibration.java 475-486) ignores coefficients.
+                other.density.as_mut().unwrap().coefficients[0] = 20.;
+                assert_eq!(stack(&other).density, source.density);
+                other.density.as_mut().unwrap().unit = "different".into();
+                assert_eq!(stack(&other).density, None);
+            }
+            for (name, cmd) in [
+                ("32-bit", Command::ConvertTo32Bit),
+                if kind == 16 {
+                    ("8-bit", Command::ConvertTo8Bit)
+                } else {
+                    ("16-bit", Command::ConvertTo16Bit)
+                },
+            ] {
+                let java = bridge
+                    .run_macro_on_image(
+                        &source,
+                        &format!("run(\"{name}\"); getStatistics(a,m); print(m);"),
+                    )
+                    .unwrap();
+                let mut s = Session::new();
+                s.insert_doc(source.clone());
+                s.dispatch(cmd).unwrap();
+                s.dispatch(Command::Measure).unwrap();
+                assert_eq!(
+                    s.results.rows.last().unwrap().mean,
+                    java.stdout.trim().parse::<f64>().unwrap(),
+                    "{kind} {n} {name}"
+                );
+                let d = s.active_doc().unwrap();
+                assert_eq!(d.calibration, source.calibration);
+                let expected = java.output_image.unwrap();
+                assert_eq!(d.slices, expected.slices);
+                if name == "32-bit" {
+                    assert_eq!(d.display_range, expected.display_range);
+                    assert_eq!(d.density.as_ref().map(|cal| &cal.unit),
+                        source.density.as_ref().map(|cal| &cal.unit));
+                } else {
+                    assert!(d.density.is_none());
+                }
+                s.dispatch(Command::SaveTiff { path: path.clone() })
+                    .unwrap();
+                let loaded = load_tiff(&path).unwrap();
+                assert_eq!(loaded.density, s.active_doc().unwrap().density);
+                let check = bridge
+                    .run_macro_on_image(&loaded, "getStatistics(a,m); print(m);")
+                    .unwrap();
+                assert_eq!(check.stdout, java.stdout);
+                if n == 1 {
+                    s.dispatch(Command::Undo).unwrap();
+                    assert_eq!(s.active_doc().unwrap().density, source.density);
+                }
+            }
+            for op in if n == 1 {
+                &["duplicate", "stack", "merge"][..]
+            } else {
+                &["images", "split"][..]
+            } {
+                let mut s = Session::new();
+                let mut input = source.clone();
+                if *op == "split" {
+                    input.set_dimensions(2, 1, 1).unwrap();
+                    input.composite_display = Some(ij_core::CompositeDisplay::new(
+                        2, input.display_range, ij_core::CompositeDisplayMode::Composite,
+                    ));
+                }
+                let first = s.insert_doc(input);
+                let cmd = match *op {
+                    "duplicate" => Command::Duplicate {
+                        title: None,
+                        duplicate_stack: true,
+                        first_slice: None,
+                        last_slice: None,
+                    },
+                    "images" => Command::StackToImages,
+                    "split" => Command::SplitChannels { keep_source: false },
+                    _ => {
+                        let second = s.insert_doc(source.clone());
+                        if *op == "stack" {
+                            Command::ImagesToStack {
+                                options: Default::default(),
+                            }
+                        } else {
+                            let mut options = ij_session::MergeChannelsOptions::default();
+                            options.sources[0] = Some(first);
+                            options.sources[1] = Some(second);
+                            Command::MergeChannels { options }
+                        }
+                    }
+                };
+                s.dispatch(cmd).unwrap();
+                let ids = if *op == "images" || *op == "split" {
+                    s.image_ids()
+                } else {
+                    vec![s.active_image_id().unwrap()]
+                };
+                assert_eq!(ids.len(), n as usize);
+                for (i, id) in ids.into_iter().enumerate() {
+                    s.set_active_image(id).unwrap();
+                    s.dispatch(Command::Measure).unwrap();
+                    let d = s.active_doc().unwrap();
+                    assert_eq!(d.density, source.density, "{op}");
+                    assert_eq!(d.plane(), &source.slices[i]);
+                    save_tiff(&path, d).unwrap();
+                    let loaded = load_tiff(&path).unwrap();
+                    assert_eq!(loaded.density, source.density);
+                    let java = bridge
+                        .run_macro_on_image(&loaded, "getStatistics(a,m); print(m);")
+                        .unwrap();
+                    assert_eq!(
+                        s.results.rows.last().unwrap().mean,
+                        java.stdout.trim().parse::<f64>().unwrap()
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn check_enhance_contrast(
     source: &ImageDocument,
     roi: &str,
@@ -31481,4 +31636,777 @@ public class SequenceLutProbe {
         8,
         "{result}"
     );
+}
+
+#[test]
+fn mixed_density_stack_and_channel_calibration_match_imagej() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_str().unwrap().replace('\\', "\\\\");
+    for different_unit in [false, true] {
+        let input = |name: &str, offset: f64, unit: &str| {
+            let mut doc =
+                ImageDocument::new(name, 2, 2, PixelPlane::Gray8(vec![1, 2, 5, 10])).unwrap();
+            doc.density = Some(ij_core::DensityCalibration {
+                coefficients: vec![offset, 2.],
+                unit: unit.into(),
+                zero_clip: true,
+            });
+            save_tiff(dir.path().join(name), &doc).unwrap();
+            doc
+        };
+        let first = input("a.tif", -4., "OD");
+        let second = input("b.tif", 7., if different_unit { "other" } else { "OD" });
+        for merge in [false, true] {
+            let mut session = Session::new();
+            let a = session.insert_doc(first.clone());
+            let b = session.insert_doc(second.clone());
+            let (cmd, action) = if merge {
+                let mut options = ij_session::MergeChannelsOptions::default();
+                options.sources[0] = Some(a);
+                options.sources[1] = Some(b);
+                (
+                    Command::MergeChannels { options },
+                    r#"run("Merge Channels...", "c1=a.tif c2=b.tif create");"#,
+                )
+            } else {
+                (
+                    Command::ImagesToStack {
+                        options: Default::default(),
+                    },
+                    r#"run("Images to Stack", "name=Stack use");"#,
+                )
+            };
+            let java = bridge.eval_macro(&format!(
+                r#"open("{folder}/a.tif"); open("{folder}/b.tif"); {action}
+                getStatistics(area,mean); print(nImages,mean); saveAs("Tiff","{folder}/output.tif");"#
+            )).unwrap();
+            let reference = load_tiff(dir.path().join("output.tif")).unwrap();
+            std::fs::remove_file(dir.path().join("output.tif")).unwrap();
+            session.dispatch(cmd).unwrap();
+            session.dispatch(Command::Measure).unwrap();
+            let output = session.active_doc().unwrap();
+            assert_eq!(output.slices, reference.slices);
+            assert_eq!(
+                output.density, reference.density,
+                "{action} {different_unit}"
+            );
+            let values = java
+                .stdout
+                .split_whitespace()
+                .map(|v| v.parse::<f64>().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                values,
+                [
+                    session.image_ids().len() as f64,
+                    session.results.rows.last().unwrap().mean
+                ]
+            );
+            assert!(session.get_image(a).is_none() && session.get_image(b).is_none());
+        }
+    }
+}
+
+#[test]
+fn parity_math_signed16_raw_operations_and_undo() {
+    use ij_core::math::MathOperation::*;
+    use ij_io::{RawOptions, RawType, load_raw};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("math.raw");
+    std::fs::write(
+        &path,
+        (-2i16..=5).flat_map(i16::to_le_bytes).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let source = load_raw(
+        &path,
+        RawOptions {
+            width: 4,
+            height: 2,
+            offset: 0,
+            gap: 0,
+            images: 1,
+            little_endian: true,
+            kind: RawType::I16,
+        },
+    )
+    .unwrap();
+    assert!(source.is_signed16());
+    for (operation, java) in math_cases()
+        .into_iter()
+        .filter(|(op, _)| !matches!(op, Reciprocal))
+        .map(|case| match case.0 {
+            Add(_) => (Add(2.), r#"run("Add...", "value=2");"#),
+            Subtract(_) => (Subtract(2.), r#"run("Subtract...", "value=2");"#),
+            Multiply(_) => (Multiply(2.), r#"run("Multiply...", "value=2");"#),
+            Min(_) => (Min(1.), r#"run("Min...", "value=1");"#),
+            Max(_) => (Max(1.), r#"run("Max...", "value=1");"#),
+            Set(_) => (Set(1.), r#"run("Set...", "value=1");"#),
+            _ => case,
+        })
+    {
+        let mut session = Session::new();
+        session.insert_doc(source.clone());
+        session
+            .dispatch(Command::Math {
+                operation,
+                whole_stack: false,
+            })
+            .unwrap();
+        for undo in ["", r#"run("Undo");"#] {
+            if !undo.is_empty() {
+                assert_eq!(
+                    session.dispatch(Command::Undo).unwrap(),
+                    CommandOutcome::Undone
+                );
+            }
+            let result = bridge
+                .run_macro_on_image(
+                    &source,
+                    &format!(
+                        "{java} {undo} getMinAndMax(lo,hi); getStatistics(a,m); print(lo,hi,m);"
+                    ),
+                )
+                .unwrap();
+            let expected = result.output_image.unwrap();
+            let doc = session.active_doc().unwrap();
+            assert_math_pixels(doc, &expected, &format!("{operation:?} {undo}"));
+            assert_eq!(doc.density, expected.density);
+            let stats: Vec<f64> = result
+                .stdout
+                .split_whitespace()
+                .map(|s| s.parse().unwrap())
+                .collect();
+            assert_eq!(
+                stats,
+                [
+                    doc.density_value(doc.display_range.min),
+                    doc.density_value(doc.display_range.max),
+                    doc.measure().unwrap().mean
+                ],
+                "{operation:?} {undo}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parity_math_signed16_stack_mask_and_limits() {
+    use ij_core::math::MathOperation;
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let plane = PixelPlane::Gray16(vec![
+        0, 32765, 32767, 65535, 0, 32767, 32768, 65535, 32769, 32771, 32768, 32769,
+    ]);
+    let mut source = ImageDocument::new_stack("limits", 4, 3, vec![plane; 2]).unwrap();
+    source.set_slice(2).unwrap();
+    source.roi = Some(Roi::Oval(RectRoi::new(0, 0, 4, 3).unwrap()));
+    let mut linear = ij_core::DensityCalibration::signed16();
+    linear.coefficients = vec![5., 2.];
+    for density in [
+        None,
+        Some(linear),
+        Some(ij_core::DensityCalibration::signed16()),
+    ] {
+        source.density = density;
+        for whole_stack in [false, true] {
+            let option = if whole_stack { "stack" } else { "slice" };
+            let java = format!(
+                r#"setSlice(2); makeOval(0,0,4,3); run("Multiply...", "value=1.5 {option}");"#
+            );
+            let expected = bridge
+                .run_macro_on_image(&source, &java)
+                .unwrap()
+                .output_image
+                .unwrap();
+            let mut doc = source.clone();
+            doc.apply_math(MathOperation::Multiply(1.5), whole_stack)
+                .unwrap();
+            assert_math_pixels(&doc, &expected, &java);
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[path = "../../ij-app/src/pixel_render.rs"]
+mod sequence_render;
+
+#[test]
+fn image_sequence_selected_display_and_labels_match_folder_opener() {
+    use ij_io::sequence::{Selection, open_sequence};
+    let root = tempfile::tempdir().unwrap();
+    let probe = r#"
+import ij.*;
+import ij.plugin.FolderOpener;
+import ij.process.*;
+import java.awt.Color;
+public class SequenceDisplayProbe {
+    public static void main(String[] args) throws InterruptedException {
+        for (int depth : new int[]{16,32,8,0}) {
+            String dir = "ROOT/"+depth+"/";
+            new java.io.File(dir).mkdirs();
+            if (depth==0) {
+                ImageStack stack = new ImageStack(4,2);
+                for (String label : new String[]{"abcdefghijklmno","abcdefghijklmnop","short"})
+                    stack.addSlice(label,new ByteProcessor(4,2));
+                IJ.saveAsTiff(new ImagePlus("labels",stack),dir+"i0.tif");
+            } else {
+                int n = 0;
+                for (int base : new int[]{0,10,200,110,240}) {
+                    ImagePlus im = IJ.createImage("test",4,2,1,depth);
+                    ImageProcessor ip = im.getProcessor();
+                    for (int i=0;i<8;i++) ip.setf(i,base+i);
+                    ip.resetMinAndMax();
+                    if (depth==8) ip.setColorModel(LUT.createLutFromColor(base==10?Color.red:Color.blue));
+                    IJ.saveAsTiff(im,dir+"i"+(n++)+".tif");
+                }
+            }
+            ImagePlus im = FolderOpener.open(dir,depth==0?"":"start=2 step=2 count=2");
+            System.out.println("range "+(int)im.getDisplayRangeMin()+" "+(int)im.getDisplayRangeMax());
+            for (int s=1;s<=im.getStackSize();s++) {
+                im.setSlice(s);
+                ImageProcessor ip = im.getProcessor();
+                // Read the canvas colors before TYPE_BYTE_GRAY.getRGB applies an sRGB transfer.
+                int[] rgb = new int[8];
+                if (!new java.awt.image.PixelGrabber(ip.createImage(),0,0,4,2,rgb,0,4).grabPixels())
+                    throw new AssertionError("image unavailable");
+                System.out.print(im.getStack().getSliceLabel(s));
+                for (int i=0;i<8;i++) System.out.print(" "+(int)ip.getf(i)+"/"+(rgb[i]&0xffffff));
+                System.out.println();
+            }
+        }
+    }
+}"#.replace("ROOT", &root.path().display().to_string());
+    let expected = run_java_harness("SequenceDisplayProbe", &probe);
+    let mut actual = String::new();
+    for depth in [16, 32, 8, 0] {
+        let selection = if depth == 0 {
+            Selection::default()
+        } else {
+            Selection {
+                start: 2,
+                step: 2,
+                count: 2,
+                ..Default::default()
+            }
+        };
+        let mut doc = open_sequence(&root.path().join(depth.to_string()), &selection, |_, _| {
+            true
+        })
+        .unwrap();
+        actual.push_str(&format!(
+            "range {} {}\n",
+            doc.display_range.min, doc.display_range.max
+        ));
+        for s in 0..doc.slices.len() {
+            doc.set_slice(s as i32 + 1).unwrap();
+            actual.push_str(doc.slice_labels[s].as_deref().unwrap());
+            for (i, rgba) in sequence_render::document_to_rgba(&doc)
+                .chunks_exact(4)
+                .enumerate()
+            {
+                let rgb = u32::from_be_bytes([0, rgba[0], rgba[1], rgba[2]]);
+                actual.push_str(&format!(" {}/{rgb}", doc.plane().sample_f64(i)));
+            }
+            actual.push('\n');
+        }
+    }
+    assert_eq!(actual.trim(), expected.trim());
+}
+#[test]
+fn roi_manager_measure_rows_and_resummary() {
+    use ij_core::MeasurementFlags as F;
+    use ij_session::Command as C;
+    let root = std::env::temp_dir().join(format!("ij-54-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let oracle = JavaOracleBridge::locate_from_repo_root(repo_root())
+        .unwrap()
+        .eval_macro(&format!(
+            r#"root="{}/";
+newImage("r", "8-bit ramp", 8, 8, 1);
+print(call("tools.oracle.UiProbe.resultsLifecycle",""));
+run("Set Measurements...", "area mean display redirect=None decimal=3");
+roiManager("Reset");
+makeSelection("point", newArray(1,3,6),newArray(1,3,6));
+roiManager("Add");
+roiManager("Measure");
+print("MULTI="+nResults);saveAs("Results",root+"points.tsv");
+run("Clear Results");roiManager("Reset");
+makeRectangle(0,0,1,1);roiManager("Add");
+makeRectangle(2,2,2,2);roiManager("Add");
+roiManager("Deselect");roiManager("Measure");
+print("TWO="+nResults);saveAs("Results",root+"pair.tsv");
+run("Summarize");print("SUMMARY="+nResults);
+roiManager("Select",1);roiManager("Measure");print("MORE="+nResults);
+saveAs("Results",root+"more.tsv");
+run("Summarize");print("AGAIN="+nResults);
+saveAs("Results",root+"again.tsv");
+"#,
+            root.display()
+        ))
+        .unwrap();
+    assert!(
+        oracle.stdout.contains("resultsWindow=1"),
+        "{}",
+        oracle.stdout
+    );
+    let mut s = Session::new();
+    let save = |s: &Session, name: &str| {
+        let path = root.join(format!("{name}.tsv"));
+        let expected = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(s.results.to_tsv().trim_end(), expected.trim_end(), "{name}");
+    };
+    s.dispatch(C::NewRamp8Bit {
+        title: "r".into(),
+        width: 8,
+        height: 8,
+    })
+    .unwrap();
+    s.dispatch(C::SetMeasurements {
+        flags: F::AREA | F::MEAN | F::LABELS,
+        precision: 3,
+    })
+    .unwrap();
+    s.dispatch(C::MakePointRoi {
+        points: vec![(1, 1), (3, 3), (6, 6)],
+    })
+    .unwrap();
+    s.dispatch(C::RoiManagerAdd).unwrap();
+    s.dispatch(C::RoiManagerMeasure { indices: vec![] })
+        .unwrap();
+    save(&s, "points");
+    s.dispatch(C::ClearResults).unwrap();
+    s.dispatch(C::RoiManagerDelete { indices: vec![] }).unwrap();
+    for (x, w) in [(0, 1), (2, 2)] {
+        s.dispatch(C::MakeRectRoi {
+            x,
+            y: x,
+            width: w,
+            height: w,
+        })
+        .unwrap();
+        s.dispatch(C::RoiManagerAdd).unwrap();
+    }
+    s.dispatch(C::RoiManagerMeasure { indices: vec![] })
+        .unwrap();
+    save(&s, "pair");
+    s.dispatch(C::Summarize).unwrap();
+    assert_eq!(s.results.rows.len(), 6);
+    s.dispatch(C::RoiManagerSelect { index: 1 }).unwrap();
+    s.dispatch(C::RoiManagerMeasure { indices: vec![1] })
+        .unwrap();
+    save(&s, "more");
+    s.dispatch(C::Summarize).unwrap();
+    save(&s, "again");
+
+    std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn parity_calculator_signed16_protects_inputs() {
+    use ij_core::math::CalculatorOperation::{Add, Subtract};
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for (options, op, signed_a, signed_b) in [
+        ("Add", Add, true, true),
+        ("Add create", Add, true, true),
+        ("Add create 32-bit", Add, true, true),
+        ("Subtract", Subtract, true, false),
+        ("Subtract", Subtract, false, true),
+        ("Add stack", Add, true, true),
+        ("Subtract stack", Subtract, false, true),
+        ("Subtract stack", Subtract, true, false),
+    ] {
+        let input = |name: &str, signed: bool| {
+            let start = if signed { 32766 } else { 3 };
+            let planes = [start, start + 10].map(|x| PixelPlane::Gray16((x..x + 8).collect()));
+            let mut doc = ImageDocument::new_stack(name, 4, 2, planes.to_vec()).unwrap();
+            doc.density = signed.then(ij_core::DensityCalibration::signed16);
+            doc
+        };
+        let a = input("a.tif", signed_a);
+        let b = input("b.tif", signed_b);
+        let oracle = calculator_oracle(&bridge, &a, &b, options, "", "");
+        let (s, id) = calculator_session(
+            a.clone(), b.clone(), op, options.contains("create"),
+            options.contains("32-bit"), options.contains("stack"),
+        );
+        assert_eq!(s.image_ids().len(), 3, "{options}");
+        for (key, original) in [(id, a), (s.image_id_by_title("b.tif").unwrap(), b)] {
+            assert!(!s.is_dirty(key));
+            assert_eq!(s.get_image(key).unwrap().slices, original.slices);
+        }
+        assert_eq!(s.active_doc().unwrap().slices, oracle.slices, "{options}");
+        assert!(s.macro_recorder.last().unwrap().contains(" create 32-bit"));
+    }
+}
+
+#[test]
+fn calibrated_short_raw_int_den_matches_saved_java_results() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, coefficients) in [
+        ("signed", vec![-32768., 1.]),
+        ("linear", vec![10., 2.]),
+        ("plain", vec![]),
+        ("byte", vec![10., 2.]),
+    ] {
+        let (plane, lower, upper) = if name == "byte" {
+            (PixelPlane::Gray8((0..8).collect()), 2, 5)
+        } else {
+            (PixelPlane::Gray16((32766..32774).collect()), 32768, 32771)
+        };
+        let mut doc = ImageDocument::new("input", 4, 2, plane).unwrap();
+        if !coefficients.is_empty() {
+            doc.density = Some(ij_core::DensityCalibration {
+                coefficients,
+                unit: "OD".into(),
+                zero_clip: false,
+            });
+        }
+        let input = dir.path().join("input.tif");
+        save_tiff(&input, &doc).unwrap();
+        let expected = oracle_saved_results_tsv(
+            &format!(
+                "open('{}');
+                 run('Set Measurements...', 'area mean integrated limit decimal=3');
+                 values=newArray(3);
+                 for (i=0; i<3; i++) {{
+                     if (i==1) makeRectangle(1,0,3,1);
+                     if (i==2) {{ run('Select None'); setThreshold({lower},{upper},'raw'); }}
+                     run('Measure');
+                     values[i]=getResult('RawIntDen',nResults-1);
+                 }}
+                 run('Clear Results');
+                 for (i=0; i<3; i++) setResult('RawIntDen',i,values[i]);
+                 run('Summarize');",
+                input.display()
+            ),
+            "issue51",
+        );
+        let mut session = Session::new();
+        session.insert_doc(load_tiff(&input).unwrap());
+        for command in [
+            Command::SetMeasurements {
+                flags: MeasurementFlags::AREA | MeasurementFlags::MEAN
+                    | MeasurementFlags::INTEGRATED_DENSITY | MeasurementFlags::LIMIT,
+                precision: 3,
+            },
+            Command::Measure,
+            Command::MakeRectRoi { x: 1, y: 0, width: 3, height: 1 },
+            Command::Measure,
+            Command::ClearRoi,
+            Command::SetThreshold { lower: lower as f64, upper: upper as f64 },
+            Command::Measure,
+            Command::Summarize,
+        ] {
+            session.dispatch(command).unwrap();
+        }
+        let path = dir.path().join("results.tsv");
+        session.dispatch(Command::SaveResultsTsv { path: path.clone() }).unwrap();
+        let saved = std::fs::read_to_string(path).unwrap();
+        assert_eq!(saved, session.results.to_tsv());
+        let raw_column = |tsv: &str| {
+            let mut lines = tsv.lines();
+            let index = lines.next().unwrap().split('\t').position(|h| h == "RawIntDen").unwrap();
+            lines.map(|row| row.split('\t').nth(index).unwrap().parse::<f64>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let java = raw_column(&expected);
+        assert_eq!(java.len(), 7, "{expected}");
+        assert_eq!(raw_column(&saved), java, "{name}");
+    }
+}
+
+#[test]
+fn java_sequence_tiff_reopens_with_slice_label_properties() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_string_lossy().replace('\\', "\\\\");
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    bridge
+        .eval_macro(&format!(
+            r#"newImage("sequence","16-bit black",2,2,2);
+            setSlice(1); setPixel(1,1,99); setMetadata("Label","切片 🧪");
+            setSlice(2); setPixel(1,1,105);
+            run("Image Sequence... ", "dir=[{folder}/] format=TIFF name=img start=1 digits=2");"#
+        ))
+        .unwrap();
+    for (i, label, value) in [(1, Some("切片 🧪"), 99.), (2, None, 105.)] {
+        let image = load_tiff(dir.path().join(format!("img{i:02}.tif"))).unwrap();
+        assert_eq!(image.slice_label_property.as_deref(), label);
+        assert_eq!(image.plane().sample_f64(3), value);
+        let path = dir.path().join(format!("reopened{i}.tif"));
+        save_tiff(&path, &image).unwrap();
+        let reopened = load_tiff(&path).unwrap();
+        assert_eq!(reopened.slice_label_property, image.slice_label_property);
+        assert_eq!(reopened.slices, image.slices);
+        let java = bridge
+            .eval_macro(&format!(
+                r#"open("{folder}/reopened{i}.tif"); print("label="+Property.get("Slice_Label")); print(getPixel(1,1));"#
+            ))
+            .unwrap();
+        assert_eq!(
+            java.stdout.trim(),
+            format!("label={}\n{value}", label.unwrap_or(""))
+        );
+    }
+}
+
+#[test]
+fn sequence_stack_unicode_labels_and_pixels_match_java() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for plane in [
+        PixelPlane::Gray8(vec![1, 2, 200, 255]),
+        PixelPlane::Gray16(vec![1, 0x5511, 0x8001, 0xffaa]),
+        PixelPlane::Gray32(vec![1.25, -32.75, 3.5, 127.75]),
+        // ImageReader.java:432 exposes RGB samples with the high byte set.
+        PixelPlane::ColorRgb(vec![0xff123456, 0xff884400, 0xffff8833, 0xffaaddcc]),
+    ] {
+        let mut stack = ImageDocument::new_stack("切片", 2, 2, vec![plane.clone(), plane]).unwrap();
+        stack.calibration.pixel_width = 0.5;
+        stack.calibration.pixel_height = 0.25;
+        stack.calibration.unit = "cm".into();
+        stack.slice_labels = vec![Some("切片 🧪".into()), Some("対照".into())];
+        let path = dir.path().join("stack.tif");
+        save_tiff(&path, &stack).unwrap();
+        let reloaded = load_tiff(&path).unwrap();
+        assert_eq!(reloaded.slices, stack.slices);
+        assert_eq!(reloaded.slice_labels, stack.slice_labels);
+        assert_eq!(reloaded.calibration, stack.calibration);
+        let result = bridge
+            .run_macro_on_image(
+                &stack,
+                r#"for (i=1; i<=2; i++) { setSlice(i); print(getMetadata("Label")); }"#,
+            )
+            .unwrap();
+        assert_eq!(result.stdout.trim(), "切片 🧪\n対照");
+        let image = result.output_image.unwrap();
+        assert_eq!(image.slices, stack.slices);
+        assert_eq!(image.slice_labels, stack.slice_labels);
+        assert_eq!(image.calibration, stack.calibration);
+    }
+}
+#[test]
+fn display_label_stack_results_lifecycle() {
+    use ij_core::MeasurementFlags as F;
+    use ij_session::Command as C;
+    let root = std::env::temp_dir().join(format!("ij-55-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let oracle = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap()
+        .eval_macro(&format!(r#"root="{}/";
+newImage("series", "8-bit ramp", 8, 8, 2);
+print(call("tools.oracle.UiProbe.resultsLifecycle",""));
+run("Set Measurements...", "area mean display redirect=None decimal=3");
+labels=newArray("slice.tif","frame.tif\nmeta=info","\nmeta=info","sample.001","abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789aaa","slice.tiff");
+for(i=0;i<labels.length;i++){{setSlice(2);setMetadata("Label",labels[i]);run("Measure");}}
+saveAs("Results",root+"fresh.tsv");run("Summarize");saveAs("Results",root+"summary.tsv");
+run("Clear Results");run("Measure");saveAs("Results",root+"cleared.tsv");
+run("Set Measurements...", "area mean redirect=None decimal=3");run("Measure");saveAs("Results",root+"off.tsv");
+run("Set Measurements...", "area mean display redirect=None decimal=3");run("Measure");saveAs("Results",root+"on.tsv");
+"#, root.display())).unwrap();
+    assert!(
+        oracle.stdout.contains("resultsWindow=1"),
+        "{}",
+        oracle.stdout
+    );
+    let mut s = Session::new();
+    let save = |s: &Session, name: &str| {
+        let path = root.join(format!("{name}.tsv"));
+        let expected = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(s.results.to_tsv().trim_end(), expected.trim_end(), "{name}");
+    };
+    let p = PixelPlane::Gray8((0..64).map(|i| i % 8 * 32).collect());
+    s.insert_doc(ImageDocument::new_stack("series", 8, 8, vec![p.clone(), p]).unwrap());
+    s.dispatch(C::SetMeasurements {
+        flags: F::AREA | F::MEAN | F::LABELS,
+        precision: 3,
+    })
+    .unwrap();
+    s.dispatch(C::SetSlice { index: 2 }).unwrap();
+    for label in [
+        "slice.tif",
+        "frame.tif\nmeta=info",
+        "\nmeta=info",
+        "sample.001",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789aaa",
+        "slice.tiff",
+    ] {
+        s.active_doc_mut().unwrap().slice_labels[1] = Some(label.into());
+        s.dispatch(C::Measure).unwrap();
+    }
+    save(&s, "fresh");
+    s.dispatch(C::Summarize).unwrap();
+    save(&s, "summary");
+    s.dispatch(C::ClearResults).unwrap();
+    s.dispatch(C::Measure).unwrap();
+    save(&s, "cleared");
+    for (name, flags) in [("off", 0), ("on", F::LABELS)] {
+        s.dispatch(C::SetMeasurements {
+            flags: F::AREA | F::MEAN | flags,
+            precision: 3,
+        }).unwrap();
+        s.dispatch(C::Measure).unwrap();
+        save(&s, name);
+    }
+
+    std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn parity_zproject_median_density_before_sorting() {
+    use ij_core::DensityCalibration;
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for short in [false, true] {
+        for count in [2, 3] {
+            for calibrated in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let planes = [0, 10, 0].into_iter().take(count).map(|offset| {
+                    if short {
+                        PixelPlane::Gray16((32766..32774).map(|x| x + offset).collect())
+                    } else {
+                        PixelPlane::Gray8((0..8).map(|x| (x + offset) as u8).collect())
+                    }
+                }).collect();
+                let mut src = ImageDocument::new_stack("input.tif", 4, 2, planes).unwrap();
+                if calibrated {
+                    src.density = Some(if short {
+                        DensityCalibration::signed16()
+                    } else {
+                        DensityCalibration {
+                            coefficients: vec![10., 2.], unit: "OD".into(), zero_clip: false,
+                        }
+                    });
+                }
+                zproject_oracle_methods(&bridge, &src, dir.path(), &ZP_ALL_METHODS);
+                for (tag, _, method) in ZP_ALL_METHODS {
+                    let oracle = load_tiff(dir.path().join(format!("{tag}.tif"))).unwrap();
+                    let (session, id) = zproject_session(
+                        &src, zproject_options(method, 1., count as f64),
+                    );
+                    let result = session.get_image(id).unwrap();
+                    assert_eq!(result.slices, oracle.slices, "{tag} short={short} n={count} cal={calibrated}");
+                    let original = session.image_id_by_title("input.tif").unwrap();
+                    assert_eq!(session.get_image(original).unwrap().slices, src.slices);
+                    if method == ZProjectionMethod::Median {
+                        let path = dir.path().join("rust.tif");
+                        save_tiff(&path, result).unwrap();
+                        let reloaded = load_tiff(path).unwrap();
+                        assert_eq!(reloaded.measure().unwrap().mean, oracle.measure().unwrap().mean);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut hyper = ImageDocument::new_hyperstack(
+        "input.tif", 2, 2,
+        (0..12).map(|i| PixelPlane::Gray16(vec![32760 + i; 4])).collect(),
+        2, 3, 2,
+    ).unwrap();
+    hyper.density = Some(DensityCalibration::signed16());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hyper.tif");
+    bridge.run_macro_on_image(&hyper, &format!(
+        r#"Stack.setDimensions(2,3,2);
+        run("Z Project...", "start=2 projection=[Median] all");
+        saveAs("Tiff", "{}");"#, path.display()
+    )).unwrap();
+    let (s, id) = zproject_session(&hyper, zproject_options(ZProjectionMethod::Median, 2., 3.));
+    let result = s.get_image(id).unwrap();
+    assert_eq!(result.get_dimensions(), [2, 2, 2, 1, 2]);
+    assert_eq!(result.slices, load_tiff(path).unwrap().slices);
+
+    let mut src = ImageDocument::new_stack("input.tif", 2, 1,
+        [100, 1, 5, 8].map(|v| PixelPlane::Gray8(vec![v, v + 1])).to_vec(),
+    ).unwrap();
+    src.density = Some(DensityCalibration {
+        coefficients: vec![25., -10., 1.], unit: "OD".into(), zero_clip: false,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nonlinear.tif");
+    bridge.run_macro_on_image(&src, &format!(
+        "run(\"Z Project...\", \"start=2 stop=4 projection=[Median]\"); saveAs(\"Tiff\", \"{}\");",
+        path.display()
+    )).unwrap();
+    let (s, id) = zproject_session(&src, zproject_options(ZProjectionMethod::Median, 2., 4.));
+    assert_eq!(s.get_image(id).unwrap().slices, load_tiff(path).unwrap().slices);
+}
+
+#[test]
+fn parity_calculator_float_retains_density_unit() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    let mut a = ImageDocument::new("a.tif", 2, 1, PixelPlane::Gray16(vec![32768, 32769])).unwrap();
+    a.density = Some(ij_core::DensityCalibration {
+        unit: "OD".into(), ..ij_core::DensityCalibration::signed16()
+    });
+    let mut b = a.clone();
+    b.title = "b.tif".into();
+    let oracle = calculator_oracle(&bridge, &a, &b, "Add", "", "");
+    let (s, _) = calculator_session(a, b, ij_core::math::CalculatorOperation::Add, false, false, false);
+    assert_eq!(s.active_doc().unwrap().density, oracle.density);
+}
+
+#[test]
+fn calculator_and_projection_preserve_exact_output_calibration() {
+    let bridge = JavaOracleBridge::locate_from_repo_root(repo_root()).unwrap();
+    for density in [
+        ij_core::DensityCalibration::signed16(),
+        ij_core::DensityCalibration {
+            unit: "OD".into(),
+            coefficients: vec![10., 2.],
+            zero_clip: false,
+        },
+    ] {
+        let mut a = ImageDocument::new_stack(
+            "a.tif",
+            2,
+            1,
+            vec![
+                PixelPlane::Gray16(vec![32766, 32768]),
+                PixelPlane::Gray16(vec![32770, 32773]),
+            ],
+        )
+        .unwrap();
+        a.density = Some(density);
+        let mut b = a.clone();
+        b.title = "b.tif".into();
+        for stack in [false, true] {
+            let options = if stack {
+                "Add create stack"
+            } else {
+                "Add create"
+            };
+            let oracle = calculator_oracle(&bridge, &a, &b, options, "", "");
+            let (s, _) = calculator_session(
+                a.clone(),
+                b.clone(),
+                ij_core::math::CalculatorOperation::Add,
+                true,
+                false,
+                stack,
+            );
+            let output = s.active_doc().unwrap();
+            assert_eq!(output.slices, oracle.slices, "{options}");
+            assert_eq!(output.density, oracle.density, "{options}");
+            assert_eq!(
+                output.measure().unwrap().mean,
+                oracle.measure().unwrap().mean
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        zproject_oracle_methods(&bridge, &a, dir.path(), &ZP_ALL_METHODS);
+        for (tag, _, method) in ZP_ALL_METHODS {
+            let oracle = load_tiff(dir.path().join(format!("{tag}.tif"))).unwrap();
+            let (session, id) = zproject_session(&a, zproject_options(method, 1., 2.));
+            let output = session.get_image(id).unwrap();
+            assert_eq!(output.slices, oracle.slices, "{tag}");
+            assert_eq!(output.density, oracle.density, "{tag}");
+            assert_eq!(
+                output.measure().unwrap().mean,
+                oracle.measure().unwrap().mean
+            );
+        }
+    }
 }

@@ -125,6 +125,8 @@ pub fn open_sequence(
     let mut template = None;
     let mut same_width = true;
     let mut density = None;
+    let mut display_lut = None;
+    let mut display_range: Option<ij_core::DisplayRange> = None;
     let mut accepted = 0;
     for name in files {
         check_progress(progress(accepted, limit))?;
@@ -149,6 +151,19 @@ pub fn open_sequence(
                 _ => return Err(IoError::InvalidImage(name)),
             }
         }
+        if accepted == 0 {
+            display_lut = image.current_display_lut().cloned();
+        }
+        // FolderOpener uses processor bounds, including any saved contrast settings.
+        if matches!(depth, 16 | 32) {
+            let range = display_range.get_or_insert(image.display_range);
+            if image.display_range.min < range.min {
+                range.min = image.display_range.min;
+            }
+            if image.display_range.max > range.max {
+                range.max = image.display_range.max;
+            }
+        }
         let multi = image.slices.len() > 1;
         for (i, plane) in image.slices.into_iter().enumerate() {
             let label = if multi {
@@ -157,6 +172,7 @@ pub fn open_sequence(
                     .get(i)
                     .cloned()
                     .flatten()
+                    .filter(|label| label.encode_utf16().count() <= 15)
                     .unwrap_or_else(|| (i + 1).to_string());
                 format!("{name}:{suffix}")
             } else {
@@ -188,6 +204,10 @@ pub fn open_sequence(
         planes,
     )?;
     stack.slice_labels = labels;
+    stack.display_lut = display_lut;
+    if let Some(range) = display_range {
+        stack.set_display_range(range);
+    }
     // FolderOpener.java:400-408 derives missing Z spacing from the first pixel width.
     if same_width {
         stack.calibration = calibration;
@@ -376,8 +396,10 @@ pub fn save_with_labels(
             .cloned();
         image.display_range = channel.map_or(doc.display_range, |c| c.display_range);
         image.byte_lut_range = channel.map_or(doc.byte_lut_range, |c| c.byte_lut_range);
-        image.slice_label_property = doc.slice_labels.get(i).cloned().flatten();
-        image.slice_labels[0] = image.slice_label_property.clone();
+        image.slice_labels[0] = doc.slice_labels.get(i).cloned().flatten();
+        image.slice_label_property = image.slice_labels[0]
+            .clone()
+            .filter(|label| !label.is_empty() && !label.contains('\n'));
         let tmp = staging.path().join(i.to_string());
         match options.format {
             ImageFileFormat::Tiff => save_tiff(&tmp, &image)?,

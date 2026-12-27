@@ -1153,6 +1153,7 @@ impl ImageJApp {
                 raw_length: 0.0,
             });
         self.set_scale = SetScaleDialog {
+            source: self.session.active_image_id(),
             open: true,
             distance: defaults.distance,
             known: defaults.known,
@@ -1167,13 +1168,22 @@ impl ImageJApp {
     /// 80-112 only changes the image when OK is pressed).
     pub fn apply_set_scale_dialog(&mut self) -> Result<(), SessionError> {
         let dialog = self.set_scale.clone();
-        if !set_scale_input_is_valid(dialog.distance, dialog.known, dialog.aspect) {
-            let message = "Set Scale needs finite numbers".to_string();
-            self.status_message = message.clone();
-            self.dialogs.last_error = Some(message);
-            return Err(SessionError::Core(ij_core::CoreError::InvalidOperation(
-                "Set Scale needs finite numbers",
-            )));
+        let error = if self.pending_close.is_some() || self.pending_revert.is_some() {
+            Some("Finish the close or revert confirmation before setting scale")
+        } else if !dialog.open || dialog.source.and_then(|id| self.session.get_image(id)).is_none() {
+            self.set_scale.open = false;
+            Some("Reopen Set Scale on an open image")
+        } else if dialog.source != self.session.active_image_id() {
+            Some("Reselect the original image before applying Set Scale")
+        } else if !set_scale_input_is_valid(dialog.distance, dialog.known, dialog.aspect) {
+            Some("Set Scale needs finite numbers")
+        } else {
+            None
+        };
+        if let Some(message) = error {
+            self.status_message = message.to_string();
+            self.dialogs.last_error = Some(message.to_string());
+            return Err(SessionError::Core(ij_core::CoreError::InvalidOperation(message)));
         }
         let removing = dialog.removed
             && dialog.distance == dialog.raw_length
@@ -1181,7 +1191,14 @@ impl ImageJApp {
             && dialog.aspect == 1.0
             && dialog.unit == "pixel";
         let result = if removing {
-            self.session.dispatch(Command::RemoveScale)
+            // ScaleDialog.java 109-112 marks edits on OK, unlike Image.removeScale.
+            let id = self.session.active_image_id().ok_or(SessionError::NoActiveImage)?;
+            let previous = self.session.active_doc()?.calibration.clone();
+            let outcome = self.session.dispatch(Command::RemoveScale);
+            if outcome.is_ok() && self.session.active_doc()?.calibration != previous {
+                self.session.set_dirty(id, true);
+            }
+            outcome
         } else {
             self.session.dispatch(Command::SetScale {
                 distance: dialog.distance,
@@ -2754,6 +2771,28 @@ mod calculator_dialog_tests {
         assert_eq!(
             app.session.active_doc().unwrap().plane(),
             &PixelPlane::Gray8(vec![1, 2, 3, 4])
+        );
+    }
+
+    #[test]
+    fn calculator_dialog_signed16_records_forced_options() {
+        let mut app = fixture(false);
+        let a = app.session.active_doc_mut().unwrap();
+        a.slices[0] = PixelPlane::Gray16(vec![32768; 4]);
+        a.density = Some(ij_core::DensityCalibration::signed16());
+        app.perform(AppAction::ImageCalculator, &egui::Context::default());
+        let dialog = app.dialogs.calculator.as_mut().unwrap();
+        dialog.index2 = 1;
+        dialog.operation = 0;
+        dialog.create_window = false;
+        dialog.float_result = false;
+        press_enter(&mut app);
+        assert!(app.dialogs.calculator_last.create_window);
+        assert!(app.dialogs.calculator_last.float_result);
+        assert_eq!(app.session.image_ids().len(), 3);
+        assert_eq!(
+            app.session.macro_recorder.last().unwrap(),
+            "imageCalculator(\"Add create 32-bit\", \"a\",\"b\");"
         );
     }
 

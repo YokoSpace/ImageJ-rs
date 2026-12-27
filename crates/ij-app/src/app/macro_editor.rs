@@ -202,16 +202,19 @@ impl ImageJApp {
         }
         let mut selected = None;
         for (i, window) in out.windows.into_iter().enumerate() {
-            let doc = window.image;
+            let mut doc = window.image;
             let size = (doc.width, doc.height);
             let id = if let Some(input) = window.input_id {
                 let id = ImageId(input);
-                if self.session.get_image(id) != Some(&doc) {
-                    let old = self.session.get_image_mut(id).unwrap();
+                let old = self.session.get_image(id).unwrap();
+                // Java runs in a fresh process. Never reuse a stale Undo snapshot
+                // after a pixel edit, resize or processor switch (ImagePlus.java:1997).
+                doc.inherit_snapshot_from(old);
+                if *old != doc {
                     if (old.width, old.height) != size {
                         self.image_views.remove(&id);
                     }
-                    *old = doc;
+                    *self.session.get_image_mut(id).unwrap() = doc;
                     self.texture_cache.remove(&id);
                     self.session.set_dirty(id, true);
                 }

@@ -27,6 +27,24 @@ pub struct SequenceDialog {
     conflicts: Vec<PathBuf>,
 }
 impl SequenceDialog {
+    fn recording(&self) -> String {
+        use ij_session::{macro_option, macro_string};
+        let dir = macro_string(&self.directory);
+        if self.source.is_some() {
+            let format = format!("{:?}", self.format).to_uppercase();
+            format!(
+                r#"run("Image Sequence... ", "dir=[{dir}] format={format} name={} start={} digits={}{}");"#,
+                macro_string(&macro_option(&self.name)), self.start, self.digits,
+                if self.labels { " use" } else { "" }
+            )
+        } else {
+            format!(
+                r#"File.openSequence("{dir}", "start={} count={} step={} filter={}");"#,
+                self.start, self.count, self.step, macro_string(&macro_option(&self.filter))
+            )
+        }
+    }
+
     fn export(&self) -> Export<'_> {
         Export {
             format: self.format,
@@ -68,6 +86,7 @@ impl SequenceDialog {
 }
 
 pub(super) struct Job {
+    recording: String,
     cancel: Arc<AtomicBool>,
     percent: Arc<AtomicUsize>,
     result: mpsc::Receiver<Result<Option<ImageDocument>, IoError>>,
@@ -153,6 +172,7 @@ impl ImageJApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let percent = Arc::new(AtomicUsize::new(0));
         self.sequence_job = Some(Job {
+            recording: dialog.recording(),
             cancel: cancel.clone(),
             percent: percent.clone(),
             result,
@@ -190,12 +210,16 @@ impl ImageJApp {
                     return;
                 }
                 Ok(Ok(Some(doc))) if !cancelled && self.pending_close.is_none() => {
+                    self.session.macro_recorder.push(job.recording.clone());
                     let view = ImageView::new(doc.width, doc.height);
                     let id = self.session.insert_doc(doc);
                     self.image_views.insert(id, view);
                     self.status_message = "Opened image sequence".into();
                 }
-                Ok(Ok(None)) => self.status_message = "Saved image sequence".into(),
+                Ok(Ok(None)) if !cancelled => {
+                    self.session.macro_recorder.push(job.recording.clone());
+                    self.status_message = "Saved image sequence".into();
+                }
                 _ if cancelled => self.status_message = "Image sequence cancelled".into(),
                 Ok(Err(e)) => self.dialogs.last_error = Some(e.to_string()),
                 Err(_) => self.dialogs.last_error = Some("Image sequence worker stopped".into()),

@@ -316,11 +316,7 @@ impl ImageDocument {
         // worker threads and transient buffers. The Undo snapshot is still
         // dropped, exactly like after a filtered pass.
         if !(sigma > 0.0) {
-            self.snapshot = None;
-            self.snapshot_dimensions = None;
-            self.snapshot_display_range = None;
-            self.snapshot_byte_lut_unscaled = None;
-            self.snapshot_lut = None;
+            self.clear_snapshot();
             return Ok(());
         }
 
@@ -385,11 +381,7 @@ impl ImageDocument {
 
         // A complete-stack filter clears Undo (PlugInFilterRunner.java
         // 118-120).
-        self.snapshot = None;
-        self.snapshot_dimensions = None;
-        self.snapshot_display_range = None;
-        self.snapshot_byte_lut_unscaled = None;
-        self.snapshot_lut = None;
+        self.clear_snapshot();
         result
     }
 

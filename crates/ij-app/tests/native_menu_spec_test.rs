@@ -578,6 +578,7 @@ fn native_appkit_menu_and_unsaved_quit_smoke() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("NATIVE_MENU_SMOKE_ALL_OK"), "{stdout}");
+    print!("{stdout}");
 }
 
 #[cfg(all(target_os = "macos", debug_assertions))]

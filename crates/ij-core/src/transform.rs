@@ -69,11 +69,7 @@ impl ImageDocument {
         if self.stack_size() == 1 {
             self.save_snapshot();
         } else {
-            self.snapshot = None;
-            self.snapshot_dimensions = None;
-            self.snapshot_display_range = None;
-            self.snapshot_byte_lut_unscaled = None;
-            self.snapshot_lut = None;
+            self.clear_snapshot();
         }
         let indices: Vec<usize> = if options.whole_stack {
             (0..self.slices.len()).collect()
@@ -153,11 +149,7 @@ impl ImageDocument {
         if self.stack_size() == 1 {
             self.save_snapshot();
         } else {
-            self.snapshot = None;
-            self.snapshot_dimensions = None;
-            self.snapshot_display_range = None;
-            self.snapshot_byte_lut_unscaled = None;
-            self.snapshot_lut = None;
+            self.clear_snapshot();
         }
         let planes = self
             .slices
@@ -400,11 +392,7 @@ impl ImageDocument {
         self.position = [1; 3];
         self.roi = None;
         self.threshold = None;
-        self.snapshot = None;
-        self.snapshot_dimensions = None;
-        self.snapshot_display_range = None;
-        self.snapshot_byte_lut_unscaled = None;
-        self.snapshot_lut = None;
+        self.clear_snapshot();
         self.clear_composite_processor_ranges();
         self.sync_composite_display_range(true, true);
         if self.calibration.scaled() {

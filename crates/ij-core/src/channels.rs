@@ -45,6 +45,7 @@ impl ImageDocument {
                 .map(|i| self.slice_labels.get(i).cloned().flatten())
                 .collect();
             out.calibration = self.calibration.clone();
+            out.density = self.density.clone();
             if channel.display_range.min != 0.0 || channel.display_range.max != 0.0 {
                 range = channel.display_range;
             } else if display.mode == CompositeDisplayMode::Composite {
@@ -261,6 +262,9 @@ pub fn merge_channels(
         output = flatten_channels(&output)?;
     }
     output.calibration = first.calibration.clone();
+    if output.plane().bit_depth() == first.plane().bit_depth() {
+        output.density = first.density.clone();
+    }
     Ok(ChannelMerge::Image(output))
 }
 

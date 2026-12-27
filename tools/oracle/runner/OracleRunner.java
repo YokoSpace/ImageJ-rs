@@ -25,6 +25,28 @@ import ij.macro.Interpreter;
 public class OracleRunner {
     public static final String ABORT_MARKER = "[oracle-macro-aborted]";
 
+    private static void restoreState(ImagePlus image, Path path) throws Exception {
+        String[] fields = Files.readString(path).split(" ");
+        image.setDimensions(Integer.parseInt(fields[0]), Integer.parseInt(fields[1]), Integer.parseInt(fields[2]));
+        image.setPosition(Integer.parseInt(fields[3]), Integer.parseInt(fields[4]), Integer.parseInt(fields[5]));
+        // ImagePlus.setSlice can change the linear index independently of C/Z/T.
+        image.setSlice(Integer.parseInt(fields[6]));
+        if (fields.length == 9)
+            image.getProcessor().setThreshold(Double.parseDouble(fields[7]), Double.parseDouble(fields[8]),
+                    ij.process.ImageProcessor.RED_LUT);
+        else
+            image.getProcessor().resetThreshold();
+    }
+
+    private static void saveState(ImagePlus image, Path path) throws Exception {
+        ij.process.ImageProcessor ip = image.getProcessor();
+        String state = image.getNChannels() + " " + image.getNSlices() + " " + image.getNFrames()
+                + " " + image.getC() + " " + image.getZ() + " " + image.getT() + " " + image.getCurrentSlice();
+        if (ip.getMinThreshold() != ij.process.ImageProcessor.NO_THRESHOLD)
+            state += " " + ip.getMinThreshold() + " " + ip.getMaxThreshold();
+        Files.writeString(path, state);
+    }
+
     private static void runBatch(String[] args) throws Exception {
         Path dir = Path.of(args[1]);
         IdentityHashMap<ImagePlus, String> origins = new IdentityHashMap<>();
@@ -35,6 +57,7 @@ public class OracleRunner {
             ImagePlus image = IJ.openImage(dir.resolve(prefix + ".tif").toString());
             if (image == null) throw new IllegalArgumentException("Cannot open input");
             image.setTitle(Files.readString(dir.resolve(prefix + ".title")));
+            restoreState(image, dir.resolve(prefix + ".state"));
             origins.put(image, args[i]);
             Interpreter.addBatchModeImage(image);
             if (args[i].equals(args[2])) active = image;
@@ -60,6 +83,7 @@ public class OracleRunner {
         StringBuilder manifest = new StringBuilder();
         for (int i = 0; i < ids.length; i++) {
             ImagePlus image = Interpreter.getBatchModeImage(ids[i]);
+            saveState(image, dir.resolve("out-" + i + ".state"));
             manifest.append(origins.getOrDefault(image, "-")).append(image == active ? " 1\n" : " 0\n");
             Files.writeString(dir.resolve("out-" + i + ".title"), image.getTitle());
             // Duplicator.java:102 marks titles for WindowManager, outside pixel metadata.
@@ -90,6 +114,7 @@ public class OracleRunner {
                 java.nio.file.Path dir = java.nio.file.Paths.get(args[1]);
                 ij.ImagePlus input = IJ.openImage(dir.resolve("input.tif").toString());
                 if (input == null) throw new IllegalArgumentException("Cannot open input");
+                restoreState(input, dir.resolve("input.state"));
                 input.setTitle(args[2]);
                 Interpreter.batchMode = true;
                 Interpreter.addBatchModeImage(input);
@@ -98,6 +123,7 @@ public class OracleRunner {
                 String value = interpreter.run(java.nio.file.Files.readString(dir.resolve("source.ijm")), "");
                 if (interpreter.wasError()) throw new RuntimeException(interpreter.getErrorMessage());
                 ij.ImagePlus result = ij.WindowManager.getCurrentImage();
+                if (result != null) saveState(result, dir.resolve("output.state"));
                 if (result != null && !IJ.saveAsTiff(result, dir.resolve("output.tif").toString()))
                     throw new IllegalStateException("Cannot save output");
                 if (value != null) System.out.print(value);
